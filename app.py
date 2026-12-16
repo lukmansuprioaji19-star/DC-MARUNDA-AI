@@ -51,10 +51,21 @@ def load_sheet_df(sheet_id, tab_name):
     except Exception:
         return pd.DataFrame()
 
+def df_to_clean_table(df):
+    if df.empty:
+        return ""
+    # Format ke tabel Markdown/pipa (|) agar tidak tercampur dengan koma angka ribuan
+    header = "| " + " | ".join(df.columns) + " |"
+    separator = "| " + " | ".join(["---"] * len(df.columns)) + " |"
+    rows = []
+    for _, row in df.fillna("-").iterrows():
+        rows.append("| " + " | ".join(str(val).replace("\n", " ") for val in row.values) + " |")
+    return "\n".join([header, separator] + rows)
+
 def load_sheet_tab(sheet_id, tab_name):
     df = load_sheet_df(sheet_id, tab_name)
     if not df.empty:
-        return f"\n--- DATA TAB: {tab_name} ---\n" + df.to_csv(index=False)
+        return f"\n--- DATA TAB: {tab_name} ---\n" + df_to_clean_table(df)
     return ""
 
 def validate_and_get_user(sheet_id, nik_input):
@@ -78,9 +89,11 @@ def validate_and_get_user(sheet_id, nik_input):
     return False, None
 
 def clean_numeric_series(series):
-    # Bersihkan titik/koma ribuan atau simbol Rp agar bisa dijumlahkan akurat
     cleaned = series.fillna("0").astype(str).str.replace(r'[^0-9.-]', '', regex=True)
     return pd.to_numeric(cleaned, errors='coerce').fillna(0)
+
+def format_rupiah(val):
+    return f"Rp {int(val):,}".replace(",", ".")
 
 def get_damage_analytics_context(sheet_id):
     df = load_sheet_df(sheet_id, "Warehouse Damage")
@@ -92,31 +105,34 @@ def get_damage_analytics_context(sheet_id):
     df_calc["Harga_Num"] = clean_numeric_series(df_calc["Harga"]) if "Harga" in df_calc.columns else 0
     
     summary_parts = ["\n--- ANALISA & REKAPITULASI DATA WAREHOUSE DAMAGE ---"]
-    summary_parts.append(f"Total Keseluruhan Item Baris: {len(df_calc)} baris | Total Qty: {int(df_calc['Qty_Num'].sum())} | Total Nilai Harga: Rp {int(df_calc['Harga_Num'].sum()):,}")
+    summary_parts.append(f"Total Item: {len(df_calc)} baris | Total Qty: {int(df_calc['Qty_Num'].sum())} | Total Nilai: {format_rupiah(df_calc['Harga_Num'].sum())}")
     
-    # Rekap per Bulan
     if "Bulan" in df_calc.columns:
-        rekap_bulan = df_calc.groupby("Bulan", dropna=False).agg(Total_Qty=("Qty_Num", "sum"), Total_Harga=("Harga_Num", "sum")).reset_index()
-        summary_parts.append("\n[REKAP PER BULAN]:\n" + rekap_bulan.to_csv(index=False))
+        rekap_bulan = df_calc.groupby("Bulan", dropna=False).agg(Total_Qty=("Qty_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
+        rekap_bulan["Total_Qty"] = rekap_bulan["Total_Qty"].astype(int).astype(str)
+        rekap_bulan["Total_Nilai"] = rekap_bulan["Total_Nilai"].apply(format_rupiah)
+        summary_parts.append("\n[REKAP PER BULAN]:\n" + df_to_clean_table(rekap_bulan))
         
-    # Rekap per Brand
     if "Brand" in df_calc.columns:
-        rekap_brand = df_calc.groupby("Brand", dropna=False).agg(Total_Qty=("Qty_Num", "sum"), Total_Harga=("Harga_Num", "sum")).reset_index()
-        summary_parts.append("\n[REKAP PER BRAND]:\n" + rekap_brand.to_csv(index=False))
+        rekap_brand = df_calc.groupby("Brand", dropna=False).agg(Total_Qty=("Qty_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
+        rekap_brand["Total_Qty"] = rekap_brand["Total_Qty"].astype(int).astype(str)
+        rekap_brand["Total_Nilai"] = rekap_brand["Total_Nilai"].apply(format_rupiah)
+        summary_parts.append("\n[REKAP PER BRAND]:\n" + df_to_clean_table(rekap_brand))
         
-    # Rekap per Zona
     if "Zona" in df_calc.columns:
-        rekap_zona = df_calc.groupby("Zona", dropna=False).agg(Total_Qty=("Qty_Num", "sum"), Total_Harga=("Harga_Num", "sum")).reset_index()
-        summary_parts.append("\n[REKAP PER ZONA]:\n" + rekap_zona.to_csv(index=False))
+        rekap_zona = df_calc.groupby("Zona", dropna=False).agg(Total_Qty=("Qty_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
+        rekap_zona["Total_Qty"] = rekap_zona["Total_Qty"].astype(int).astype(str)
+        rekap_zona["Total_Nilai"] = rekap_zona["Total_Nilai"].apply(format_rupiah)
+        summary_parts.append("\n[REKAP PER ZONA]:\n" + df_to_clean_table(rekap_zona))
         
-    # Rekap per Reason
     if "Reason" in df_calc.columns:
         df_calc["Reason_Clean"] = df_calc["Reason"].fillna("Belum Diisi").replace("", "Belum Diisi")
-        rekap_reason = df_calc.groupby("Reason_Clean").agg(Total_Qty=("Qty_Num", "sum"), Total_Harga=("Harga_Num", "sum")).reset_index()
-        summary_parts.append("\n[REKAP PER REASON]:\n" + rekap_reason.to_csv(index=False))
+        rekap_reason = df_calc.groupby("Reason_Clean").agg(Total_Qty=("Qty_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
+        rekap_reason["Total_Qty"] = rekap_reason["Total_Qty"].astype(int).astype(str)
+        rekap_reason["Total_Nilai"] = rekap_reason["Total_Nilai"].apply(format_rupiah)
+        summary_parts.append("\n[REKAP PER REASON]:\n" + df_to_clean_table(rekap_reason))
 
-    # Sertakan detail data mentah (maks 50 baris terakhir)
-    summary_parts.append("\n[DETAIL DATA WAREHOUSE DAMAGE]:\n" + df.tail(50).to_csv(index=False))
+    summary_parts.append("\n[DETAIL DATA WAREHOUSE DAMAGE]:\n" + df_to_clean_table(df.tail(50)))
     return "\n".join(summary_parts)
 
 def search_identitas_data(sheet_id, query):
@@ -158,7 +174,7 @@ def search_identitas_data(sheet_id, query):
         filtered_df = df[cond]
 
     if not filtered_df.empty:
-        return f"\n--- DATA IDENTITAS & JADWAL KARYAWAN (DITEMUKAN {len(filtered_df)} ORANG RELEVAN) ---\n" + filtered_df.head(25).to_csv(index=False)
+        return f"\n--- DATA IDENTITAS & JADWAL KARYAWAN (DITEMUKAN {len(filtered_df)} ORANG RELEVAN) ---\n" + df_to_clean_table(filtered_df.head(25))
     
     return "\n--- DATA TABEL IDENTITAS: TIDAK DITEMUKAN ---\n"
 
@@ -218,7 +234,7 @@ def search_mid_data(sheet_id, query):
                 filtered_df = df_mid[loose_condition]
 
     if not filtered_df.empty:
-        return f"\n--- DATA TAB MID (HASIL PENCARIAN RELEVAN) ---\n" + filtered_df.head(30).to_csv(index=False)
+        return f"\n--- DATA TAB MID (HASIL PENCARIAN RELEVAN) ---\n" + df_to_clean_table(filtered_df.head(30))
     
     return "\n--- DATA TAB MID: TIDAK DITEMUKAN BARANG YANG COCOK DENGAN PENCARIAN INI ---\n"
 
@@ -229,7 +245,7 @@ def get_user_insentif_data(sheet_id, user_nik):
         df_insentif[nik_col] = df_insentif[nik_col].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
         user_data = df_insentif[df_insentif[nik_col] == str(user_nik).strip()]
         if not user_data.empty:
-            return f"\n--- DATA INSENTIF KHUSUS KARYAWAN LOGIN (NIK: {user_nik}) ---\n" + user_data.to_csv(index=False)
+            return f"\n--- DATA INSENTIF KHUSUS KARYAWAN LOGIN (NIK: {user_nik}) ---\n" + df_to_clean_table(user_data)
     return "\n--- DATA INSENTIF KHUSUS: Data tidak ditemukan untuk NIK ini ---\n"
 
 def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
@@ -253,21 +269,17 @@ def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
 def get_context_by_category(sheet_id, query, user_nik):
     q = query.lower()
     
-    # PRIORITAS 1: Pertanyaan Analisa & Data Warehouse Damage
     damage_keywords = ["damage", "rusak", "bad stock", "bad-stock", "bs", "reason", "hama", "skr", "handling"]
     if any(k in q for k in damage_keywords):
         return get_damage_analytics_context(sheet_id)
         
-    # PRIORITAS 2: Pertanyaan MID / Barang
     mid_keywords = ["mid", "barang", "produk", "desc", "mg2", "pcs in box", "pcs inbox", "sebox", "shelf life", "expired", "ed", "75%", "varian", "ukuran"]
     if any(k in q for k in mid_keywords):
         return search_mid_data(sheet_id, query)
         
-    # PRIORITAS 3: Insentif
     elif any(k in q for k in ["insentif", "poin", "point", "kata kunci"]):
         return get_user_insentif_data(sheet_id, user_nik)
         
-    # PRIORITAS 4: KPI, Pencapaian, T-Code
     elif any(k in q for k in ["kpi", "whu", "ofr"]):
         return load_sheet_tab(sheet_id, "KPI")
     elif any(k in q for k in ["pencapaian", "box", "pcs", "lead time"]):
@@ -275,7 +287,6 @@ def get_context_by_category(sheet_id, query, user_nik):
     elif any(k in q for k in ["tcode", "t-code", "code", "sap", "spkb", "wavepick", "running"]):
         return load_sheet_tab(sheet_id, "T-CODE")
         
-    # PRIORITAS 5: Identitas & Jadwal
     identitas_keywords = ["jadwal", "shift", "masuk jam", "jam berapa", "libur", "inbound", "outbound", "checker", "leader", "spv", "kepala gudang", "no hp", "nomor hp", "alamat", "email", "tanggal lahir", "tempat lahir", "karyawan", "zone", "bpjs", "ktp"]
     if any(k in q for k in identitas_keywords):
         return search_identitas_data(sheet_id, query)
@@ -301,7 +312,7 @@ if user_nik:
 else:
     st.sidebar.info("Masukkan NIK resmi di tab **IDENTITAS** untuk membuka akses.")
 
-# 7. PILIHAN MODE UTAMA (3 TOMBOL DI BAWAH HEADER)
+# 7. PILIHAN MODE UTAMA
 if is_valid_user:
     st.markdown("---")
     mode_pilihan = st.radio(
@@ -312,7 +323,7 @@ if is_valid_user:
     st.markdown("---")
 
     # =========================================================================
-    # MODE 3: LAPORAN WAREHOUSE DAMAGE (SUPER RINGKAS DI HP + GRAFIK ANALISA)
+    # MODE 3: LAPORAN WAREHOUSE DAMAGE
     # =========================================================================
     if mode_pilihan == "⚠️ Laporan Warehouse Damage":
         col_title, col_ref = st.columns([4, 1])
@@ -330,7 +341,6 @@ if is_valid_user:
         else:
             tab_input, tab_grafik = st.tabs(["📝 Input Reason (HP)", "📊 Grafik Analisa Damage"])
             
-            # --- TAB 1: FORM INPUT RINGKAS UNTUK HP (TANPA DESC) ---
             with tab_input:
                 df_damage["Baris_Sheet"] = df_damage.index + 2
                 
@@ -353,7 +363,6 @@ if is_valid_user:
                 if df_filtered.empty:
                     st.info("Tidak ada data damage untuk Tanggal & Zona tersebut.")
                 else:
-                    # Tetap urutkan berdasarkan Desc A-Z di belakang layar
                     if "Desc" in df_filtered.columns:
                         df_filtered = df_filtered.sort_values(by="Desc", ascending=True)
                     
@@ -368,7 +377,6 @@ if is_valid_user:
                         if r_val and r_val not in opsi_reason:
                             opsi_reason.append(r_val)
                     
-                    # HANYA TAMPILKAN 5 KOLOM ULTRA-RINGKAS DI HP (TANPA DESC)
                     display_cols = ["MID", "Qty", "Uom", "Harga", "Reason"]
                     avail_cols = [c for c in display_cols if c in df_filtered.columns]
                     df_to_edit = df_filtered[avail_cols].reset_index(drop=True)
@@ -416,7 +424,6 @@ if is_valid_user:
                                 except Exception as e:
                                     st.error(f"Koneksi error: {e}")
 
-            # --- TAB 2: GRAFIK ANALISA WAREHOUSE DAMAGE ---
             with tab_grafik:
                 df_chart = df_damage.copy()
                 df_chart["Qty_Num"] = clean_numeric_series(df_chart["Qty"]) if "Qty" in df_chart.columns else 0
@@ -424,7 +431,7 @@ if is_valid_user:
                 
                 m1, m2 = st.columns(2)
                 m1.metric("Total Qty Damage", f"{int(df_chart['Qty_Num'].sum()):,} Box/Pcs")
-                m2.metric("Total Nilai Damage", f"Rp {int(df_chart['Harga_Num'].sum()):,}")
+                m2.metric("Total Nilai Damage", format_rupiah(df_chart['Harga_Num'].sum()))
                 
                 st.markdown("**1. Grafik Damage per Reason (Qty)**")
                 if "Reason" in df_chart.columns:
@@ -443,12 +450,12 @@ if is_valid_user:
                     st.bar_chart(chart_zona)
 
     # =========================================================================
-    # MODE 1 & 2: CHATBOT (OPERASIONAL + LOGIKA ANALISA DAMAGE vs OBROLAN SANTAI)
+    # MODE 1 & 2: CHATBOT
     # =========================================================================
     else:
         if "messages" not in st.session_state:
             st.session_state.messages = []
-            welcome_text = "👋 **Selamat Datang di DC Marunda AI!**\nSilakan pilih menu di atas:\n- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, Insentif, KPI, T-Code, atau **Analisa Warehouse Damage** (*\"Total damage bulan April berapa?\"*, *\"Brand apa paling banyak rusak?\"*).\n- **💬 Obrolan di Luar Operasional**: Curhat, tanya rumus Excel, atau diskusi santai.\n- **⚠️ Laporan Warehouse Damage**: Form HP ringkas untuk pengawas & grafik analisa."
+            welcome_text = "👋 **Selamat Datang di DC Marunda AI!**\nSilakan pilih menu di atas:\n- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, Insentif, KPI, T-Code, atau **Analisa Warehouse Damage**.\n- **💬 Obrolan di Luar Operasional**: Curhat, tanya rumus Excel, atau diskusi santai.\n- **⚠️ Laporan Warehouse Damage**: Form HP ringkas untuk pengawas & grafik analisa."
             st.session_state.messages.append({"role": "assistant", "content": welcome_text})
 
         for message in st.session_state.messages:
@@ -471,10 +478,10 @@ if is_valid_user:
                     system_prompt = (
                         "Kamu adalah DC Marunda AI, asisten analisis & operasional resmi DC Marunda.\n"
                         + "Lawan bicaramu: " + str(user_nama) + " (NIK: " + str(user_nik) + ").\n\n"
-                        + "ATURAN KETAT (MODE OPERASIONAL & ANALISA):\n"
-                        + "1. JAWAB HANYA DARI DATA TERLAMPIR: Gunakan HANYA angka dan fakta dari [DATA TABEL OPERASIONAL DC MARUNDA] di bawah ini.\n"
-                        + "2. KEMAMPUAN ANALISA DAMAGE: Jika ditanya soal rekap warehouse damage (per bulan, per brand, per zona, atau per reason), gunakan data hasil rekapitulasi yang sudah dihitung secara presisi di bagian atas data terlampir.\n"
-                        + "3. DILARANG MENGARANG: Jika data tidak ada dalam tabel, katakan dengan jujur bahwa data tidak ditemukan.\n"
+                        + "ATURAN KETAT (MODE OPERASIONAL):\n"
+                        + "1. JAWAB HANYA DARI DATA TERLAMPIR: Gunakan HANYA data dari [DATA TABEL OPERASIONAL DC MARUNDA].\n"
+                        + "2. DILARANG MEMBUAT GAMBAR/LINK PALSU: JANGAN PERNAH menulis sintaks gambar markdown seperti ![...](...) atau link url eksternal (imgur, ppt, dll) karena chat ini berbasis teks! Jika pengguna ingin melihat grafik visual, arahkan ke tab 'Grafik Analisa Damage' di menu 'Laporan Warehouse Damage'.\n"
+                        + "3. FORMAT TABEL RAPI: Sajikan angka dan perbandingan menggunakan tabel Markdown rapi (`| Kolom | Kolom |`) atau daftar poin yang mudah dibaca, JANGAN dipisah koma.\n"
                         + "4. TANPA SAPAAN BERULANG: Langsung jawab tanpa mengucapkan 'Salam kenal' atau 'Halo'.\n\n"
                         + "[DATA TABEL OPERASIONAL DC MARUNDA]:\n" + str(context_data)
                     )
@@ -483,7 +490,7 @@ if is_valid_user:
                         "Kamu adalah teman ngobrol AI Indonesia yang cerdas, to-the-point, akurat, dan nyambung.\n"
                         + "Lawan bicaramu: " + str(user_nama) + ".\n"
                         + "ATURAN OBROLAN:\n"
-                        + "1. JAWAB SINGKAT, PADAT & AKURAT: Jangan bertele-tele dan jangan mengarang judul lagu atau fakta yang salah.\n"
+                        + "1. JAWAB SINGKAT, PADAT & AKURAT: Jangan bertele-tele, jangan membuat link gambar palsu, dan jangan mengarang fakta.\n"
                         + "2. TANPA SAPAAN BERULANG: Jangan ucapkan 'Salam kenal' atau 'Halo' berulang kali."
                     )
 
