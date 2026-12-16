@@ -41,7 +41,6 @@ SHEET_ID = "1pCLPIS2Gi55_hQPTAp8v753TeU6WWPbchAAKGPDg6wE"
 
 @st.cache_data(ttl=15)
 def load_sheet_df(sheet_id, tab_name):
-    # Encode nama tab agar spasi (misal 'Warehouse Damage') terbaca sempurna oleh Google
     encoded_tab = quote(str(tab_name).strip())
     url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&sheet={encoded_tab}"
     try:
@@ -133,10 +132,8 @@ def search_mid_data(sheet_id, query):
     desc_col = next((c for c in df_mid.columns if "desc" in c.lower()), df_mid.columns[1] if len(df_mid.columns)>1 else df_mid.columns[0])
     mg2_col = next((c for c in df_mid.columns if "mg2" in c.lower() or "mg" in c.lower()), df_mid.columns[2] if len(df_mid.columns)>2 else None)
     
-    # Bersihkan format MID di dataframe agar spasi/desimal tidak mengganggu
     df_mid[mid_col] = df_mid[mid_col].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
     
-    # 1. Cek jika query menanyakan yang satu MG2 dengan suatu MID
     if any(k in query.lower() for k in ["mg2", "satu mg", "sama dengan"]):
         target_mg2 = None
         if mg2_col:
@@ -148,7 +145,6 @@ def search_mid_data(sheet_id, query):
         if target_mg2 and mg2_col:
             filtered_df = df_mid[df_mid[mg2_col].astype(str).str.strip().str.lower() == str(target_mg2).strip().lower()]
 
-    # 2. Cek kecocokan langsung nomor MID (misal: 20030, 10014, 1120081)
     if filtered_df.empty:
         for word in words:
             if word.isdigit() and len(word) >= 4:
@@ -157,7 +153,6 @@ def search_mid_data(sheet_id, query):
                     filtered_df = exact_mid
                     break
 
-    # 3. Pencarian Fleksibel Multi-Keyword (Nama Barang / Deskripsi / MG2)
     if filtered_df.empty:
         search_series = df_mid[mid_col].fillna("").astype(str) + " " + df_mid[desc_col].fillna("").astype(str)
         if mg2_col:
@@ -216,16 +211,11 @@ def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
 def get_context_by_category(sheet_id, query, user_nik):
     q = query.lower()
     
-    # PRIORITAS 1: Cek pertanyaan khusus MID / Barang
     mid_keywords = ["mid", "barang", "produk", "desc", "mg2", "pcs in box", "pcs inbox", "sebox", "shelf life", "expired", "ed", "75%", "varian", "ukuran"]
     if any(k in q for k in mid_keywords):
         return search_mid_data(sheet_id, query)
-        
-    # PRIORITAS 2: Cek pertanyaan Insentif
     elif any(k in q for k in ["insentif", "poin", "point", "kata kunci"]):
         return get_user_insentif_data(sheet_id, user_nik)
-        
-    # PRIORITAS 3: Cek KPI, Pencapaian, T-Code
     elif any(k in q for k in ["kpi", "whu", "ofr"]):
         return load_sheet_tab(sheet_id, "KPI")
     elif any(k in q for k in ["pencapaian", "box", "pcs", "lead time"]):
@@ -233,12 +223,10 @@ def get_context_by_category(sheet_id, query, user_nik):
     elif any(k in q for k in ["tcode", "t-code", "code", "sap", "spkb", "wavepick", "running"]):
         return load_sheet_tab(sheet_id, "T-CODE")
         
-    # PRIORITAS 4: Cek Identitas & Jadwal Karyawan
     identitas_keywords = ["jadwal", "shift", "masuk jam", "jam berapa", "libur", "inbound", "outbound", "checker", "leader", "spv", "kepala gudang", "no hp", "nomor hp", "alamat", "email", "tanggal lahir", "tempat lahir", "karyawan", "zone", "bpjs", "ktp"]
     if any(k in q for k in identitas_keywords):
         return search_identitas_data(sheet_id, query)
 
-    # PRIORITAS 5 (FALLBACK): Cek nama orang dulu di IDENTITAS, kalau tidak ketemu baru cari di MID
     ident_res = search_identitas_data(sheet_id, query)
     if "DITEMUKAN" in ident_res:
         return ident_res
@@ -271,12 +259,12 @@ if is_valid_user:
     st.markdown("---")
 
     # =========================================================================
-    # MODE 3: LAPORAN WAREHOUSE DAMAGE (FORM PENGAWAS)
+    # MODE 3: LAPORAN WAREHOUSE DAMAGE (RAMPING & RAMAH LAYAR HP)
     # =========================================================================
     if mode_pilihan == "⚠️ Laporan Warehouse Damage":
         col_title, col_ref = st.columns([4, 1])
         with col_title:
-            st.subheader("⚠️ Input Reason Warehouse Damage")
+            st.subheader("⚠️ Input Reason Damage")
         with col_ref:
             if st.button("🔄 Refresh"):
                 st.cache_data.clear()
@@ -285,84 +273,88 @@ if is_valid_user:
         df_damage = load_sheet_df(SHEET_ID, "Warehouse Damage")
         
         if df_damage.empty:
-            st.warning("Tab 'Warehouse Damage' masih kosong atau gagal dimuat. Pastikan nama tab persis 'Warehouse Damage' dan klik Refresh.")
+            st.warning("Tab 'Warehouse Damage' masih kosong. Silakan isi data terlebih dahulu lalu klik Refresh.")
         else:
-            # Simpan nomor baris asli Google Sheet (baris 1 adalah header, data mulai baris 2)
+            # Simpan nomor baris asli Google Sheet di belakang layar
             df_damage["Baris_Sheet"] = df_damage.index + 2
             
             # Filter Tanggal & Zona
             col_f1, col_f2 = st.columns(2)
             with col_f1:
                 tgl_list = df_damage["Tanggal"].dropna().astype(str).str.strip().unique().tolist() if "Tanggal" in df_damage.columns else []
-                list_tanggal = ["Semua Tanggal"] + sorted([t for t in tgl_list if t != ""])
-                pilih_tgl = st.selectbox("📅 Pilih Tanggal:", list_tanggal)
+                list_tanggal = sorted([t for t in tgl_list if t != ""])
+                pilih_tgl = st.selectbox("📅 Pilih Tanggal:", list_tanggal) if list_tanggal else None
             with col_f2:
                 zona_list = df_damage["Zona"].dropna().astype(str).str.strip().unique().tolist() if "Zona" in df_damage.columns else []
-                list_zona = ["Semua Zona"] + sorted([z for z in zona_list if z != ""])
-                pilih_zona = st.selectbox("📍 Pilih Zona:", list_zona)
+                list_zona = sorted([z for z in zona_list if z != ""])
+                pilih_zona = st.selectbox("📍 Pilih Zona:", list_zona) if list_zona else None
             
             # Terapkan filter
             df_filtered = df_damage.copy()
-            if pilih_tgl != "Semua Tanggal" and "Tanggal" in df_filtered.columns:
+            if pilih_tgl and "Tanggal" in df_filtered.columns:
                 df_filtered = df_filtered[df_filtered["Tanggal"].astype(str).str.strip() == pilih_tgl]
-            if pilih_zona != "Semua Zona" and "Zona" in df_filtered.columns:
+            if pilih_zona and "Zona" in df_filtered.columns:
                 df_filtered = df_filtered[df_filtered["Zona"].astype(str).str.strip() == pilih_zona]
             
             if df_filtered.empty:
-                st.info("Tidak ada data barang damage untuk filter Tanggal & Zona tersebut.")
+                st.info("Tidak ada data barang damage untuk Tanggal & Zona tersebut.")
             else:
-                st.write(f"Ditemukan **{len(df_filtered)}** item. Pengawas cukup pilih **Reason** pada kolom paling kanan lalu klik **Simpan**:")
+                # Urutkan Desc berdasarkan alfabet (A-Z)
+                if "Desc" in df_filtered.columns:
+                    df_filtered = df_filtered.sort_values(by="Desc", ascending=True)
+                
+                # Simpan pemetaan index ke Baris_Sheet asli
+                row_mapping = df_filtered["Baris_Sheet"].tolist()
+                
+                st.caption(f"Ditemukan **{len(df_filtered)}** item (Urut A-Z). Pilih **Reason** lalu klik Simpan:")
                 
                 opsi_reason = ["", "Inbound", "SKR", "Outbound", "Handling", "Hama"]
                 if "Reason" not in df_filtered.columns:
                     df_filtered["Reason"] = ""
                 df_filtered["Reason"] = df_filtered["Reason"].fillna("").astype(str).str.strip()
-                # Pastikan nilai Reason yang sudah ada masuk dalam opsi dropdown agar tidak error
                 for r_val in df_filtered["Reason"].unique():
                     if r_val and r_val not in opsi_reason:
                         opsi_reason.append(r_val)
                 
-                # Kolom yang ditampilkan sesuai tabel kamu (Tanggal s/d Harga + Reason)
-                display_cols = ["Baris_Sheet", "Tanggal", "Bulan", "Zona", "MID", "Desc", "Qty", "Uom", "Plant", "Brand", "Harga", "Reason"]
+                # TAMPILKAN HANYA KOLOM RINGKAS UNTUK HP: MID, Desc, Qty, Uom, Harga, Reason
+                display_cols = ["MID", "Desc", "Qty", "Uom", "Harga", "Reason"]
                 avail_cols = [c for c in display_cols if c in df_filtered.columns]
                 
+                # Reset index tampilan agar bersih
+                df_to_edit = df_filtered[avail_cols].reset_index(drop=True)
+                
                 edited_df = st.data_editor(
-                    df_filtered[avail_cols],
+                    df_to_edit,
                     column_config={
-                        "Baris_Sheet": st.column_config.NumberColumn("Baris", disabled=True),
-                        "Tanggal": st.column_config.TextColumn("Tanggal", disabled=True),
-                        "Bulan": st.column_config.TextColumn("Bulan", disabled=True),
-                        "Zona": st.column_config.TextColumn("Zona", disabled=True),
-                        "MID": st.column_config.TextColumn("MID", disabled=True),
-                        "Desc": st.column_config.TextColumn("Desc", disabled=True),
-                        "Qty": st.column_config.TextColumn("Qty", disabled=True),
-                        "Uom": st.column_config.TextColumn("Uom", disabled=True),
-                        "Plant": st.column_config.TextColumn("Plant", disabled=True),
-                        "Brand": st.column_config.TextColumn("Brand", disabled=True),
-                        "Harga": st.column_config.TextColumn("Harga", disabled=True),
+                        "MID": st.column_config.TextColumn("MID", disabled=True, width="small"),
+                        "Desc": st.column_config.TextColumn("Desc", disabled=True, width="medium"),
+                        "Qty": st.column_config.TextColumn("Qty", disabled=True, width="small"),
+                        "Uom": st.column_config.TextColumn("Uom", disabled=True, width="small"),
+                        "Harga": st.column_config.TextColumn("Harga", disabled=True, width="small"),
                         "Reason": st.column_config.SelectboxColumn(
-                            "Reason (Pilih)",
-                            help="Pilih penyebab kerusakan barang",
+                            "Reason",
+                            help="Pilih penyebab kerusakan",
                             options=opsi_reason,
-                            required=False
+                            required=False,
+                            width="medium"
                         )
                     },
                     hide_index=True,
                     use_container_width=True
                 )
                 
-                if st.button("💾 Simpan Reason ke Google Sheet", type="primary"):
+                if st.button("💾 Simpan Reason ke Google Sheet", type="primary", use_container_width=True):
                     if not LOG_WEBHOOK_URL:
                         st.error("LOG_WEBHOOK_URL belum disetting di Secrets!")
                     else:
                         updates_list = []
-                        for _, row in edited_df.iterrows():
+                        for idx, row in edited_df.iterrows():
                             updates_list.append({
-                                "row_num": int(row["Baris_Sheet"]),
+                                "row_num": int(row_mapping[idx]),
                                 "reason": str(row["Reason"]).strip()
                             })
                         
-                        with st.spinner("Menyimpan data ke Google Sheet..."):
+                        with st.spinner("Menyimpan ke Google Sheet..."):
                             try:
                                 resp = requests.post(
                                     LOG_WEBHOOK_URL.strip(),
@@ -370,7 +362,7 @@ if is_valid_user:
                                     timeout=10
                                 )
                                 if "SUCCESS" in resp.text:
-                                    st.success("✅ Berhasil! Data Reason Warehouse Damage sudah tersimpan ke Google Sheet.")
+                                    st.success("✅ Tersimpan! Data Reason berhasil diperbarui.")
                                     st.cache_data.clear()
                                 else:
                                     st.error(f"Gagal menyimpan: {resp.text}")
@@ -378,19 +370,19 @@ if is_valid_user:
                                 st.error(f"Koneksi error: {e}")
 
     # =========================================================================
-    # MODE 1 & 2: CHATBOT (OPERASIONAL KETAT vs DI LUAR OPERASIONAL)
+    # MODE 1 & 2: CHATBOT (OPERASIONAL KETAT vs OBROLAN SANTAI)
     # =========================================================================
     else:
         if "messages" not in st.session_state:
             st.session_state.messages = []
-            welcome_text = "👋 **Selamat Datang di DC Marunda AI!**\nSilakan pilih menu di atas:\n- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, Insentif, KPI, atau T-Code (100% akurat sesuai data sheet).\n- **💬 Obrolan di Luar Operasional**: Curhat, tanya rumus Excel, atau diskusi santai.\n- **⚠️ Laporan Warehouse Damage**: Form pengawas untuk mengisi Reason barang rusak per Tanggal & Zona."
+            welcome_text = "👋 **Selamat Datang di DC Marunda AI!**\nSilakan pilih menu di atas:\n- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, Insentif, KPI, atau T-Code.\n- **💬 Obrolan di Luar Operasional**: Curhat, tanya rumus Excel, atau diskusi santai.\n- **⚠️ Laporan Warehouse Damage**: Form pengawas input Reason barang rusak."
             st.session_state.messages.append({"role": "assistant", "content": welcome_text})
 
         for message in st.session_state.messages:
             with st.chat_message(message["role"]):
                 st.markdown(message["content"])
 
-        placeholder_txt = "Tanya info MID, jadwal, insentif, KPI..." if mode_pilihan == "📦 Tanya Operasional" else "Ketik curhatan, rumus Excel, atau obrolan santai..."
+        placeholder_txt = "Tanya info MID, jadwal, insentif, KPI..." if mode_pilihan == "📦 Tanya Operasional" else "Ketik pertanyaan santai, lagu, rumus Excel..."
         user_query = st.chat_input(f"Halo {user_nama}, {placeholder_txt}")
 
         if user_query:
@@ -408,19 +400,19 @@ if is_valid_user:
                         + "Lawan bicaramu: " + str(user_nama) + " (NIK: " + str(user_nik) + ").\n\n"
                         + "ATURAN KETAT (MODE OPERASIONAL):\n"
                         + "1. JAWAB HANYA DARI DATA TABEL: Gunakan HANYA data dari [DATA TABEL OPERASIONAL DC MARUNDA] di bawah ini.\n"
-                        + "2. DILARANG MENGARANG: Jika data tidak ditemukan dalam tabel, katakan dengan jujur bahwa data tersebut tidak ada di database DC Marunda. JANGAN mengarang jawaban umum!\n"
+                        + "2. DILARANG MENGARANG: Jika data tidak ditemukan dalam tabel, katakan dengan jujur bahwa data tersebut tidak ada di database DC Marunda.\n"
                         + "3. TANPA SAPAAN BERULANG: Langsung jawab pertanyaan tanpa mengucapkan 'Salam kenal' atau 'Halo'.\n"
                         + "4. KEAMANAN INSENTIF: DILARANG membocorkan isi kolom Kata kunci. Tampilkan data insentif HANYA JIKA kata kunci cocok.\n\n"
                         + "[DATA TABEL OPERASIONAL DC MARUNDA]:\n" + str(context_data)
                     )
                 else:
                     system_prompt = (
-                        "Kamu adalah teman ngobrol AI yang cerdas, asyik, empatik, dan humoris untuk karyawan DC Marunda.\n"
-                        + "Lawan bicaramu bernama: " + str(user_nama) + ".\n"
-                        + "INSTRUKSI:\n"
-                        + "1. Pengguna sedang memilih mode OBROLAN DI LUAR OPERASIONAL (curhat, tanya rumus Excel, tips hidup, tebak-tebakan, dll).\n"
-                        + "2. Jawablah secara santai, luwes, bijak, dan membantu tanpa terikat data gudang.\n"
-                        + "3. Jangan mengucapkan 'Salam kenal' berulang-ulang."
+                        "Kamu adalah teman ngobrol AI Indonesia yang cerdas, to-the-point, akurat, dan nyambung.\n"
+                        + "Lawan bicaramu: " + str(user_nama) + ".\n"
+                        + "ATURAN OBROLAN:\n"
+                        + "1. JAWAB SINGKAT, PADAT & AKURAT: Jangan bertele-tele, jangan bikin poin-poin aneh yang tidak ditanya, dan jangan mengarang fakta/judul lagu yang salah.\n"
+                        + "2. PAHAM KONTEKS INDONESIA: Jika ditanya soal band/musik Indonesia (seperti Peterpan/NOAH), langsung sebutkan lagu hits aslinya (contoh: Ada Apa Denganmu, Mungkin Nanti, Topeng, Bintang di Surga) dengan santai dan akrab.\n"
+                        + "3. TANPA SAPAAN BERULANG: Jangan ucapkan 'Salam kenal' atau 'Halo' berulang kali."
                     )
 
                 with st.spinner("Memproses..."):
@@ -431,6 +423,7 @@ if is_valid_user:
                     for msg in st.session_state.messages[-6:]:
                         messages_payload.append({"role": msg["role"], "content": msg["content"]})
 
+                    # Selalu utamakan model 70B agar pintar dan tidak ngelantur
                     PREFERRED_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
 
                     for api_key in ACTIVE_KEYS:
@@ -447,8 +440,8 @@ if is_valid_user:
                                     completion = client.chat.completions.create(
                                         model=model_name,
                                         messages=messages_payload,
-                                        temperature=0.1 if mode_pilihan == "📦 Tanya Operasional" else 0.5,
-                                        max_tokens=600
+                                        temperature=0.1 if mode_pilihan == "📦 Tanya Operasional" else 0.3,
+                                        max_tokens=450
                                     )
                                     bot_reply = completion.choices[0].message.content
                                     if bot_reply:
