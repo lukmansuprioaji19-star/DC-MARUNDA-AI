@@ -237,15 +237,42 @@ def search_mid_data(sheet_id, query):
     
     return "\n--- DATA TAB MID: TIDAK DITEMUKAN BARANG YANG COCOK DENGAN PENCARIAN INI ---\n"
 
-def get_user_insentif_data(sheet_id, user_nik):
+def get_user_insentif_data(sheet_id, user_nik, query):
+    # KEAMANAN KETAT: Validasi kecocokan NIK Login + Kata Kunci langsung di Python
     df_insentif = load_sheet_df(sheet_id, "INSENTIF")
-    if not df_insentif.empty:
-        nik_col = next((c for c in df_insentif.columns if "nik" in c.lower()), df_insentif.columns[0])
-        df_insentif[nik_col] = df_insentif[nik_col].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
-        user_data = df_insentif[df_insentif[nik_col] == str(user_nik).strip()]
-        if not user_data.empty:
-            return f"\n--- DATA INSENTIF KHUSUS KARYAWAN LOGIN (NIK: {user_nik}) ---\n" + df_to_clean_table(user_data)
-    return "\n--- DATA INSENTIF KHUSUS: Data tidak ditemukan untuk NIK ini ---\n"
+    if df_insentif.empty:
+        return "\n--- STATUS KEAMANAN INSENTIF: Tab INSENTIF tidak tersedia ---\n"
+    
+    nik_col = next((c for c in df_insentif.columns if "nik" in c.lower()), df_insentif.columns[0])
+    key_col = next((c for c in df_insentif.columns if "kunci" in c.lower() or "pass" in c.lower() or "sandi" in c.lower()), None)
+    
+    df_insentif[nik_col] = df_insentif[nik_col].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
+    clean_login_nik = str(user_nik).strip()
+    
+    # Tolak jika user mengetik NIK orang lain di chat
+    for word in query.split():
+        clean_w = word.strip().replace(".", "").replace(",", "")
+        if clean_w.isdigit() and len(clean_w) >= 6 and clean_w != clean_login_nik:
+            return "\n--- STATUS KEAMANAN INSENTIF: DITOLAK! Anda tidak diizinkan mengecek atau menanyakan data/kata kunci milik NIK lain. Hanya boleh mengecek NIK Anda sendiri yang sedang login. ---\n"
+            
+    user_data = df_insentif[df_insentif[nik_col] == clean_login_nik]
+    if user_data.empty:
+        return f"\n--- STATUS KEAMANAN INSENTIF: Data insentif tidak ditemukan untuk NIK login Anda ({clean_login_nik}) ---\n"
+        
+    if key_col:
+        valid_keyword = str(user_data.iloc[0][key_col]).strip().lower()
+        if not valid_keyword or valid_keyword == "nan":
+            return "\n--- STATUS KEAMANAN INSENTIF: Kata kunci Anda belum diatur di sheet INSENTIF. Hubungi Admin. ---\n"
+            
+        # Cek apakah kata kunci yang benar ada di dalam kalimat pertanyaan user
+        if valid_keyword in query.lower():
+            # Hapus kolom Kata Kunci sebelum dikirim ke AI agar tidak pernah bocor
+            safe_data = user_data.drop(columns=[key_col])
+            return f"\n--- STATUS KEAMANAN INSENTIF: TERVERIFIKASI (KATA KUNCI COCOK UNTUK NIK {clean_login_nik}) ---\n" + df_to_clean_table(safe_data)
+        else:
+            return "\n--- STATUS KEAMANAN INSENTIF: TERKUNCI! Pengguna BELUM menyebutkan Kata Kunci yang benar. Wajib minta pengguna menyebutkan Kata Kunci pribadinya terlebih dahulu sebelum menampilkan nominal/poin insentif. Jangan pernah membocorkan kata kunci siapapun! ---\n"
+            
+    return "\n--- STATUS KEAMANAN INSENTIF: Kolom Kata Kunci tidak ditemukan di sheet INSENTIF ---\n"
 
 def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
     if not LOG_WEBHOOK_URL:
@@ -268,17 +295,34 @@ def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
 def get_context_by_category(sheet_id, query, user_nik):
     q = query.lower()
     
+    # PRIORITAS 1: Cek Insentif & Keamanan Kata Kunci (Juga cek apakah query berisi kata kunci user)
+    df_ins = load_sheet_df(sheet_id, "INSENTIF")
+    user_has_keyword_in_query = False
+    if not df_ins.empty:
+        nik_c = next((c for c in df_ins.columns if "nik" in c.lower()), df_ins.columns[0])
+        key_c = next((c for c in df_ins.columns if "kunci" in c.lower() or "pass" in c.lower() or "sandi" in c.lower()), None)
+        if key_c:
+            df_ins[nik_c] = df_ins[nik_c].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
+            u_row = df_ins[df_ins[nik_c] == str(user_nik).strip()]
+            if not u_row.empty:
+                kw = str(u_row.iloc[0][key_c]).strip().lower()
+                if kw and kw != "nan" and kw in q:
+                    user_has_keyword_in_query = True
+
+    if user_has_keyword_in_query or any(k in q for k in ["insentif", "poin", "point", "kata kunci", "bonus"]):
+        return get_user_insentif_data(sheet_id, user_nik, query)
+
+    # PRIORITAS 2: Warehouse Damage
     damage_keywords = ["damage", "rusak", "bad stock", "bad-stock", "bs", "reason", "hama", "skr", "handling"]
     if any(k in q for k in damage_keywords):
         return get_damage_analytics_context(sheet_id)
         
+    # PRIORITAS 3: MID / Barang
     mid_keywords = ["mid", "barang", "produk", "desc", "mg2", "pcs in box", "pcs inbox", "sebox", "shelf life", "expired", "ed", "75%", "varian", "ukuran"]
     if any(k in q for k in mid_keywords):
         return search_mid_data(sheet_id, query)
         
-    elif any(k in q for k in ["insentif", "poin", "point", "kata kunci"]):
-        return get_user_insentif_data(sheet_id, user_nik)
-        
+    # PRIORITAS 4: KPI, Pencapaian, T-Code
     elif any(k in q for k in ["kpi", "whu", "ofr"]):
         return load_sheet_tab(sheet_id, "KPI")
     elif any(k in q for k in ["pencapaian", "box", "pcs", "lead time"]):
@@ -286,6 +330,7 @@ def get_context_by_category(sheet_id, query, user_nik):
     elif any(k in q for k in ["tcode", "t-code", "code", "sap", "spkb", "wavepick", "running"]):
         return load_sheet_tab(sheet_id, "T-CODE")
         
+    # PRIORITAS 5: Identitas & Jadwal
     identitas_keywords = ["jadwal", "shift", "masuk jam", "jam berapa", "libur", "inbound", "outbound", "checker", "leader", "spv", "kepala gudang", "no hp", "nomor hp", "alamat", "email", "tanggal lahir", "tempat lahir", "karyawan", "zone", "bpjs", "ktp"]
     if any(k in q for k in identitas_keywords):
         return search_identitas_data(sheet_id, query)
@@ -297,7 +342,8 @@ def get_context_by_category(sheet_id, query, user_nik):
 
 # 6. Sidebar Input NIK & Validasi Ketat
 st.sidebar.header("🔐 Access Control")
-user_nik = st.sidebar.text_input("Masukkan NIK Anda:", value="", placeholder="Contoh: 5104001")
+user_nik = st.sidebar.text_input("Masukkan NIK Anda Sendiri:", value="", placeholder="Contoh: 5104001")
+st.sidebar.caption("⚠️ *Wajib menggunakan NIK pribadi Anda. Dilarang menggunakan NIK orang lain.*")
 
 is_valid_user = False
 user_nama = None
@@ -309,7 +355,7 @@ if user_nik:
     else:
         st.sidebar.error("❌ NIK Tidak Terdaftar di Data Karyawan!")
 else:
-    st.sidebar.info("Masukkan NIK resmi di tab **IDENTITAS** untuk membuka akses.")
+    st.sidebar.info("Masukkan NIK resmi Anda di tab **IDENTITAS** untuk membuka akses.")
 
 # 7. PILIHAN MODE UTAMA
 if is_valid_user:
@@ -322,7 +368,7 @@ if is_valid_user:
     st.markdown("---")
 
     # =========================================================================
-    # MODE 3: LAPORAN WAREHOUSE DAMAGE
+    # MODE 3: LAPORAN WAREHOUSE DAMAGE (HAK AKSES HANYA NIK KEPALA 9)
     # =========================================================================
     if mode_pilihan == "⚠️ Laporan Warehouse Damage":
         col_title, col_ref = st.columns([4, 1])
@@ -338,99 +384,10 @@ if is_valid_user:
         if df_damage.empty:
             st.warning("Tab 'Warehouse Damage' masih kosong.")
         else:
-            tab_input, tab_grafik = st.tabs(["📝 Input Reason (HP)", "📊 Grafik Analisa Damage"])
-            
-            with tab_input:
-                df_damage["Baris_Sheet"] = df_damage.index + 2
-                
-                # Ambil tanggal hari ini sesuai WIB
-                wib_now = datetime.now(timezone(timedelta(hours=7))).date()
-                
-                col_f1, col_f2 = st.columns(2)
-                with col_f1:
-                    # Widget Kalender dengan nilai awal otomatis HARI INI
-                    pilih_tgl_cal = st.date_input("📅 Tanggal:", value=wib_now, format="DD/MM/YYYY")
-                with col_f2:
-                    zona_list = df_damage["Zona"].dropna().astype(str).str.strip().unique().tolist() if "Zona" in df_damage.columns else []
-                    list_zona = sorted([z for z in zona_list if z != ""])
-                    pilih_zona = st.selectbox("📍 Zona:", list_zona) if list_zona else None
-                
-                # Normalisasi format tanggal dari Google Sheet agar cocok dengan pilihan kalender (mendukung dd.mm.yyyy, dd/mm/yyyy, yyyy-mm-dd)
-                df_filtered = df_damage.copy()
-                if pilih_tgl_cal and "Tanggal" in df_filtered.columns:
-                    tgl_str_clean = df_filtered["Tanggal"].fillna("").astype(str).str.strip().str.replace(".", "/", regex=False)
-                    parsed_dates = pd.to_datetime(tgl_str_clean, dayfirst=True, errors="coerce").dt.date
-                    df_filtered = df_filtered[parsed_dates == pilih_tgl_cal]
-                    
-                if pilih_zona and "Zona" in df_filtered.columns:
-                    df_filtered = df_filtered[df_filtered["Zona"].astype(str).str.strip() == pilih_zona]
-                
-                if df_filtered.empty:
-                    st.info(f"Tidak ada data damage pada tanggal **{pilih_tgl_cal.strftime('%d/%m/%Y')}** untuk zona tersebut.")
-                else:
-                    if "Desc" in df_filtered.columns:
-                        df_filtered = df_filtered.sort_values(by="Desc", ascending=True)
-                    
-                    row_mapping = df_filtered["Baris_Sheet"].tolist()
-                    st.caption(f"Total **{len(df_filtered)}** item. Pilih **Reason** lalu klik Simpan:")
-                    
-                    opsi_reason = ["", "Inbound", "SKR", "Outbound", "Handling", "Hama"]
-                    if "Reason" not in df_filtered.columns:
-                        df_filtered["Reason"] = ""
-                    df_filtered["Reason"] = df_filtered["Reason"].fillna("").astype(str).str.strip()
-                    for r_val in df_filtered["Reason"].unique():
-                        if r_val and r_val not in opsi_reason:
-                            opsi_reason.append(r_val)
-                    
-                    display_cols = ["MID", "Qty", "Uom", "Harga", "Reason"]
-                    avail_cols = [c for c in display_cols if c in df_filtered.columns]
-                    df_to_edit = df_filtered[avail_cols].reset_index(drop=True)
-                    
-                    edited_df = st.data_editor(
-                        df_to_edit,
-                        column_config={
-                            "MID": st.column_config.TextColumn("MID", disabled=True),
-                            "Qty": st.column_config.TextColumn("Qty", disabled=True),
-                            "Uom": st.column_config.TextColumn("Uom", disabled=True),
-                            "Harga": st.column_config.TextColumn("Harga", disabled=True),
-                            "Reason": st.column_config.SelectboxColumn(
-                                "Reason",
-                                options=opsi_reason,
-                                required=False
-                            )
-                        },
-                        hide_index=True,
-                        use_container_width=True
-                    )
-                    
-                    if st.button("💾 Simpan Reason", type="primary", use_container_width=True):
-                        if not LOG_WEBHOOK_URL:
-                            st.error("LOG_WEBHOOK_URL belum disetting di Secrets!")
-                        else:
-                            updates_list = []
-                            for idx, row in edited_df.iterrows():
-                                updates_list.append({
-                                    "row_num": int(row_mapping[idx]),
-                                    "reason": str(row["Reason"]).strip()
-                                })
-                            
-                            with st.spinner("Menyimpan..."):
-                                try:
-                                    resp = requests.post(
-                                        LOG_WEBHOOK_URL.strip(),
-                                        data={"action": "update_damage", "updates": json.dumps(updates_list)},
-                                        timeout=10
-                                    )
-                                    if "SUCCESS" in resp.text:
-                                        st.success("✅ Tersimpan ke Google Sheet!")
-                                        st.cache_data.clear()
-                                    else:
-                                        st.error(f"Gagal menyimpan: {resp.text}")
-                                except Exception as e:
-                                    st.error(f"Koneksi error: {e}")
+            is_pengawas_9 = str(user_nik).strip().startswith("9")
 
-            with tab_grafik:
-                df_chart = df_damage.copy()
+            def render_grafik_damage(df_src):
+                df_chart = df_src.copy()
                 df_chart["Qty_Num"] = clean_numeric_series(df_chart["Qty"]) if "Qty" in df_chart.columns else 0
                 df_chart["Harga_Num"] = clean_numeric_series(df_chart["Harga"]) if "Harga" in df_chart.columns else 0
                 
@@ -459,20 +416,120 @@ if is_valid_user:
                     chart_zona = chart_zona[chart_zona["Qty_Num"] > 0]
                     st.bar_chart(chart_zona.set_index("Zona")["Qty_Num"])
 
+            if is_pengawas_9:
+                tab_input, tab_grafik = st.tabs(["📝 Input Reason (HP)", "📊 Grafik Analisa Damage"])
+                
+                with tab_input:
+                    df_damage["Baris_Sheet"] = df_damage.index + 2
+                    wib_now = datetime.now(timezone(timedelta(hours=7))).date()
+                    
+                    col_f1, col_f2 = st.columns(2)
+                    with col_f1:
+                        pilih_tgl_cal = st.date_input("📅 Tanggal:", value=wib_now, format="DD/MM/YYYY")
+                    with col_f2:
+                        zona_list = df_damage["Zona"].dropna().astype(str).str.strip().unique().tolist() if "Zona" in df_damage.columns else []
+                        list_zona = sorted([z for z in zona_list if z != ""])
+                        pilih_zona = st.selectbox("📍 Zona:", list_zona) if list_zona else None
+                    
+                    df_filtered = df_damage.copy()
+                    if pilih_tgl_cal and "Tanggal" in df_filtered.columns:
+                        tgl_str_clean = df_filtered["Tanggal"].fillna("").astype(str).str.strip().str.replace(".", "/", regex=False)
+                        parsed_dates = pd.to_datetime(tgl_str_clean, dayfirst=True, errors="coerce").dt.date
+                        df_filtered = df_filtered[parsed_dates == pilih_tgl_cal]
+                        
+                    if pilih_zona and "Zona" in df_filtered.columns:
+                        df_filtered = df_filtered[df_filtered["Zona"].astype(str).str.strip() == pilih_zona]
+                    
+                    if df_filtered.empty:
+                        st.info(f"Tidak ada data damage pada tanggal **{pilih_tgl_cal.strftime('%d/%m/%Y')}** untuk zona tersebut.")
+                    else:
+                        if "Desc" in df_filtered.columns:
+                            df_filtered = df_filtered.sort_values(by="Desc", ascending=True)
+                        
+                        row_mapping = df_filtered["Baris_Sheet"].tolist()
+                        st.caption(f"Total **{len(df_filtered)}** item. Pilih **Reason** lalu klik Simpan:")
+                        
+                        opsi_reason = ["", "Inbound", "SKR", "Outbound", "Handling", "Hama"]
+                        if "Reason" not in df_filtered.columns:
+                            df_filtered["Reason"] = ""
+                        df_filtered["Reason"] = df_filtered["Reason"].fillna("").astype(str).str.strip()
+                        for r_val in df_filtered["Reason"].unique():
+                            if r_val and r_val not in opsi_reason:
+                                opsi_reason.append(r_val)
+                        
+                        display_cols = ["MID", "Qty", "Uom", "Harga", "Reason"]
+                        avail_cols = [c for c in display_cols if c in df_filtered.columns]
+                        df_to_edit = df_filtered[avail_cols].reset_index(drop=True)
+                        
+                        edited_df = st.data_editor(
+                            df_to_edit,
+                            column_config={
+                                "MID": st.column_config.TextColumn("MID", disabled=True),
+                                "Qty": st.column_config.TextColumn("Qty", disabled=True),
+                                "Uom": st.column_config.TextColumn("Uom", disabled=True),
+                                "Harga": st.column_config.TextColumn("Harga", disabled=True),
+                                "Reason": st.column_config.SelectboxColumn(
+                                    "Reason",
+                                    options=opsi_reason,
+                                    required=False
+                                )
+                            },
+                            hide_index=True,
+                            use_container_width=True
+                        )
+                        
+                        if st.button("💾 Simpan Reason", type="primary", use_container_width=True):
+                            if not LOG_WEBHOOK_URL:
+                                st.error("LOG_WEBHOOK_URL belum disetting di Secrets!")
+                            else:
+                                updates_list = []
+                                for idx, row in edited_df.iterrows():
+                                    updates_list.append({
+                                        "row_num": int(row_mapping[idx]),
+                                        "reason": str(row["Reason"]).strip()
+                                    })
+                                
+                                with st.spinner("Menyimpan..."):
+                                    try:
+                                        resp = requests.post(
+                                            LOG_WEBHOOK_URL.strip(),
+                                            data={"action": "update_damage", "updates": json.dumps(updates_list)},
+                                            timeout=10
+                                        )
+                                        if "SUCCESS" in resp.text:
+                                            st.success("✅ Tersimpan ke Google Sheet!")
+                                            st.cache_data.clear()
+                                        else:
+                                            st.error(f"Gagal menyimpan: {resp.text}")
+                                    except Exception as e:
+                                        st.error(f"Koneksi error: {e}")
+
+                with tab_grafik:
+                    render_grafik_damage(df_damage)
+            else:
+                st.info("ℹ️ Mode Lihat Grafik (Input Reason khusus NIK Pengawas/Leader berawalan angka 9).")
+                render_grafik_damage(df_damage)
+
     # =========================================================================
     # MODE 1 & 2: CHATBOT
     # =========================================================================
     else:
         if "messages" not in st.session_state:
             st.session_state.messages = []
-            welcome_text = "👋 **Selamat Datang di DC Marunda AI!**\nSilakan pilih menu di atas:\n- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, Insentif, KPI, T-Code, atau **Analisa Warehouse Damage**.\n- **💬 Obrolan di Luar Operasional**: Curhat, tanya rumus Excel, atau diskusi santai.\n- **⚠️ Laporan Warehouse Damage**: Form HP ringkas untuk pengawas & grafik analisa."
+            welcome_text = (
+                "👋 **Selamat Datang di DC Marunda AI!**\n\n"
+                "Silakan pilih menu layanan di atas:\n"
+                "- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, KPI, T-Code, Analisa Damage, atau **Cek Insentif Pribadi** *(Wajib login pakai NIK sendiri & sebutkan Kata Kunci pribadi Anda)*.\n"
+                "- **💬 Obrolan di Luar Operasional**: Curhat, tanya rumus Excel, atau obrolan santai.\n"
+                "- **⚠️ Laporan Warehouse Damage**: Input Reason (khusus NIK kepala 9) & Grafik Analisa."
+            )
             st.session_state.messages.append({"role": "assistant", "content": welcome_text})
 
         for message in st.session_state.messages:
             with st.chat_message(message["role"]):
                 st.markdown(message["content"])
 
-        placeholder_txt = "Tanya MID, jadwal, atau total damage per brand/bulan..." if mode_pilihan == "📦 Tanya Operasional" else "Ketik pertanyaan santai, lagu, rumus Excel..."
+        placeholder_txt = "Tanya MID, jadwal, atau ketik Kata Kunci insentif Anda..." if mode_pilihan == "📦 Tanya Operasional" else "Ketik pertanyaan santai, lagu, rumus Excel..."
         user_query = st.chat_input(f"Halo {user_nama}, {placeholder_txt}")
 
         if user_query:
@@ -487,24 +544,26 @@ if is_valid_user:
                     context_data = get_context_by_category(SHEET_ID, user_query, user_nik)
                     system_prompt = (
                         "Kamu adalah DC Marunda AI, asisten analisis & operasional resmi DC Marunda.\n"
-                        + "Lawan bicaramu: " + str(user_nama) + " (NIK: " + str(user_nik) + ").\n\n"
-                        + "ATURAN KETAT (MODE OPERASIONAL):\n"
-                        + "1. JAWAB HANYA DARI DATA TERLAMPIR: Gunakan HANYA data dari [DATA TABEL OPERASIONAL DC MARUNDA].\n"
-                        + "2. DILARANG MEMBUAT GAMBAR/LINK PALSU: JANGAN PERNAH menulis sintaks gambar markdown seperti ![...](...) atau link url eksternal (imgur, ppt, dll) karena chat ini berbasis teks! Jika pengguna ingin melihat grafik visual, arahkan ke tab 'Grafik Analisa Damage' di menu 'Laporan Warehouse Damage'.\n"
-                        + "3. FORMAT TABEL RAPI: Sajikan angka dan perbandingan menggunakan tabel Markdown rapi (`| Kolom | Kolom |`) atau daftar poin yang mudah dibaca, JANGAN dipisah koma.\n"
-                        + "4. TANPA SAPAAN BERULANG: Langsung jawab tanpa mengucapkan 'Salam kenal' atau 'Halo'.\n\n"
+                        + "Pengguna yang sedang login saat ini: " + str(user_nama) + " (NIK: " + str(user_nik) + ").\n\n"
+                        + "ATURAN KETAT (MODE OPERASIONAL & KEAMANAN):\n"
+                        + "1. KEAMANAN INSENTIF & PRIVASI NIK: Ikuti hasil verifikasi di [DATA TABEL OPERASIONAL DC MARUNDA]. Jika status TERKUNCI, tolak menampilkan insentif dan minta pengguna menyebutkan Kata Kunci pribadinya terlebih dahulu. Jika pengguna menanyakan insentif atau kata kunci milik NIK/orang lain, TOLAK dengan tegas!\n"
+                        + "2. JAWAB HANYA DARI DATA TERLAMPIR: Gunakan HANYA data dari [DATA TABEL OPERASIONAL DC MARUNDA]. Jangan mengarang jawaban.\n"
+                        + "3. DILARANG MEMBUAT GAMBAR/LINK PALSU: Jangan pernah menulis sintaks gambar ![...](...) atau link URL eksternal. Arahkan ke tab 'Grafik Analisa Damage' untuk melihat grafik.\n"
+                        + "4. FORMAT TABEL RAPI: Gunakan tabel Markdown (`| Kolom | Kolom |`) atau poin-poin bersih, jangan dipisah koma.\n"
+                        + "5. TANPA SAPAAN BERULANG: Langsung jawab inti pertanyaan tanpa mengucapkan 'Salam kenal' atau 'Halo'.\n\n"
                         + "[DATA TABEL OPERASIONAL DC MARUNDA]:\n" + str(context_data)
                     )
                 else:
                     system_prompt = (
-                        "Kamu adalah teman ngobrol AI Indonesia yang cerdas, to-the-point, akurat, dan nyambung.\n"
+                        "Kamu adalah teman ngobrol AI Indonesia yang cerdas, luwes, humoris, dan nyambung.\n"
                         + "Lawan bicaramu: " + str(user_nama) + ".\n"
-                        + "ATURAN OBROLAN:\n"
-                        + "1. JAWAB SINGKAT, PADAT & AKURAT: Jangan bertele-tele, jangan membuat link gambar palsu, dan jangan mengarang fakta.\n"
-                        + "2. TANPA SAPAAN BERULANG: Jangan ucapkan 'Salam kenal' atau 'Halo' berulang kali."
+                        + "ATURAN WAJIB:\n"
+                        + "1. PAHAM BAHASA GAUL & TANYA INDONESIA: Kata 'tahu?' atau 'tau?' di akhir kalimat adalah kata tanya ('apakah kamu tahu'), BUKAN makanan tahu.\n"
+                        + "2. JANGAN MENGARANG FAKTA/LIRIK: Jelaskan fakta atau lagu Indonesia secara akurat dan santai. Jangan membuat link gambar palsu.\n"
+                        + "3. JAWAB RINGKAS & ENAK DIBACA: Langsung ke inti obrolan tanpa mengulang 'Halo' atau 'Salam kenal'."
                     )
 
-                with st.spinner("Menganalisa data..."):
+                with st.spinner("Memproses..."):
                     bot_reply = None
                     last_err = "Gagal memproses pesan."
 
@@ -512,7 +571,13 @@ if is_valid_user:
                     for msg in st.session_state.messages[-6:]:
                         messages_payload.append({"role": msg["role"], "content": msg["content"]})
 
-                    PREFERRED_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+                    PREFERRED_MODELS = [
+                        "llama-3.3-70b-versatile",
+                        "meta-llama/llama-4-scout-17b-16e-instruct",
+                        "qwen/qwen3-32b",
+                        "gemma2-9b-it",
+                        "llama-3.1-8b-instant"
+                    ]
 
                     for api_key in ACTIVE_KEYS:
                         try:
@@ -552,4 +617,4 @@ if is_valid_user:
                         st.error(f"Gagal memproses pesan: {last_err}")
 
 else:
-    st.chat_input("🔒 Akses Dikunci: Masukkan NIK resmi di sidebar terlebih dahulu...", disabled=True)
+    st.chat_input("🔒 Akses Dikunci: Masukkan NIK resmi Anda di sidebar terlebih dahulu...", disabled=True)
