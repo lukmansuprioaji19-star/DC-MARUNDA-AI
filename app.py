@@ -88,7 +88,6 @@ def validate_and_get_user(sheet_id, nik_input):
     return False, None
 
 def clean_numeric_series(series):
-    # Hanya ambil digit angka murni dan pastikan positif (.abs()) agar grafik tidak pernah minus
     cleaned = series.fillna("0").astype(str).str.replace(r'[^0-9]', '', regex=True)
     return pd.to_numeric(cleaned, errors='coerce').fillna(0).abs()
 
@@ -344,24 +343,30 @@ if is_valid_user:
             with tab_input:
                 df_damage["Baris_Sheet"] = df_damage.index + 2
                 
+                # Ambil tanggal hari ini sesuai WIB
+                wib_now = datetime.now(timezone(timedelta(hours=7))).date()
+                
                 col_f1, col_f2 = st.columns(2)
                 with col_f1:
-                    tgl_list = df_damage["Tanggal"].dropna().astype(str).str.strip().unique().tolist() if "Tanggal" in df_damage.columns else []
-                    list_tanggal = sorted([t for t in tgl_list if t != ""])
-                    pilih_tgl = st.selectbox("📅 Tanggal:", list_tanggal) if list_tanggal else None
+                    # Widget Kalender dengan nilai awal otomatis HARI INI
+                    pilih_tgl_cal = st.date_input("📅 Tanggal:", value=wib_now, format="DD/MM/YYYY")
                 with col_f2:
                     zona_list = df_damage["Zona"].dropna().astype(str).str.strip().unique().tolist() if "Zona" in df_damage.columns else []
                     list_zona = sorted([z for z in zona_list if z != ""])
                     pilih_zona = st.selectbox("📍 Zona:", list_zona) if list_zona else None
                 
+                # Normalisasi format tanggal dari Google Sheet agar cocok dengan pilihan kalender (mendukung dd.mm.yyyy, dd/mm/yyyy, yyyy-mm-dd)
                 df_filtered = df_damage.copy()
-                if pilih_tgl and "Tanggal" in df_filtered.columns:
-                    df_filtered = df_filtered[df_filtered["Tanggal"].astype(str).str.strip() == pilih_tgl]
+                if pilih_tgl_cal and "Tanggal" in df_filtered.columns:
+                    tgl_str_clean = df_filtered["Tanggal"].fillna("").astype(str).str.strip().str.replace(".", "/", regex=False)
+                    parsed_dates = pd.to_datetime(tgl_str_clean, dayfirst=True, errors="coerce").dt.date
+                    df_filtered = df_filtered[parsed_dates == pilih_tgl_cal]
+                    
                 if pilih_zona and "Zona" in df_filtered.columns:
                     df_filtered = df_filtered[df_filtered["Zona"].astype(str).str.strip() == pilih_zona]
                 
                 if df_filtered.empty:
-                    st.info("Tidak ada data damage untuk Tanggal & Zona tersebut.")
+                    st.info(f"Tidak ada data damage pada tanggal **{pilih_tgl_cal.strftime('%d/%m/%Y')}** untuk zona tersebut.")
                 else:
                     if "Desc" in df_filtered.columns:
                         df_filtered = df_filtered.sort_values(by="Desc", ascending=True)
