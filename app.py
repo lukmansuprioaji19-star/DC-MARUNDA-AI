@@ -54,7 +54,6 @@ def load_sheet_df(sheet_id, tab_name):
 def df_to_clean_table(df):
     if df.empty:
         return ""
-    # Format ke tabel Markdown/pipa (|) agar tidak tercampur dengan koma angka ribuan
     header = "| " + " | ".join(df.columns) + " |"
     separator = "| " + " | ".join(["---"] * len(df.columns)) + " |"
     rows = []
@@ -89,8 +88,9 @@ def validate_and_get_user(sheet_id, nik_input):
     return False, None
 
 def clean_numeric_series(series):
-    cleaned = series.fillna("0").astype(str).str.replace(r'[^0-9.-]', '', regex=True)
-    return pd.to_numeric(cleaned, errors='coerce').fillna(0)
+    # Hanya ambil digit angka murni dan pastikan positif (.abs()) agar grafik tidak pernah minus
+    cleaned = series.fillna("0").astype(str).str.replace(r'[^0-9]', '', regex=True)
+    return pd.to_numeric(cleaned, errors='coerce').fillna(0).abs()
 
 def format_rupiah(val):
     return f"Rp {int(val):,}".replace(",", ".")
@@ -435,19 +435,24 @@ if is_valid_user:
                 
                 st.markdown("**1. Grafik Damage per Reason (Qty)**")
                 if "Reason" in df_chart.columns:
-                    df_chart["Reason_Label"] = df_chart["Reason"].fillna("Belum Diisi").replace("", "Belum Diisi")
-                    chart_reason = df_chart.groupby("Reason_Label")["Qty_Num"].sum()
-                    st.bar_chart(chart_reason)
+                    df_chart["Reason_Label"] = df_chart["Reason"].fillna("Belum Diisi").replace("", "Belum Diisi").astype(str).str.strip()
+                    chart_reason = df_chart.groupby("Reason_Label", as_index=False)["Qty_Num"].sum()
+                    chart_reason = chart_reason[chart_reason["Qty_Num"] > 0]
+                    st.bar_chart(chart_reason.set_index("Reason_Label")["Qty_Num"])
                 
                 st.markdown("**2. Grafik Damage per Brand (Nilai Harga)**")
                 if "Brand" in df_chart.columns:
-                    chart_brand = df_chart.groupby("Brand")["Harga_Num"].sum()
-                    st.bar_chart(chart_brand)
+                    df_brand = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")]
+                    chart_brand = df_brand.groupby("Brand", as_index=False)["Harga_Num"].sum()
+                    chart_brand = chart_brand[chart_brand["Harga_Num"] > 0]
+                    st.bar_chart(chart_brand.set_index("Brand")["Harga_Num"])
                     
                 st.markdown("**3. Grafik Damage per Zona (Qty)**")
                 if "Zona" in df_chart.columns:
-                    chart_zona = df_chart.groupby("Zona")["Qty_Num"].sum()
-                    st.bar_chart(chart_zona)
+                    df_zona = df_chart[df_chart["Zona"].notna() & (df_chart["Zona"].astype(str).str.strip() != "")]
+                    chart_zona = df_zona.groupby("Zona", as_index=False)["Qty_Num"].sum()
+                    chart_zona = chart_zona[chart_zona["Qty_Num"] > 0]
+                    st.bar_chart(chart_zona.set_index("Zona")["Qty_Num"])
 
     # =========================================================================
     # MODE 1 & 2: CHATBOT
