@@ -7,6 +7,9 @@ import json
 import math
 import re
 import html
+import io
+import base64
+import difflib
 from urllib.parse import quote
 from datetime import datetime, timezone, timedelta
 
@@ -17,18 +20,106 @@ st.set_page_config(
     layout="centered"
 )
 
-# 2. Inject HTML untuk Branding PWA
+# 2. Daftar Tab Operasional Inti
+# TIPS TAMBAH TABEL BARU TANPA UBAH KODE:
+# Cukup buat tab bernama 'DAFTAR_TABEL' di Google Sheet dengan kolom A berjudul 'Nama Tab',
+# lalu isi nama-nama tab baru di bawahnya. Sistem otomatis mendeteksi & membacanya!
+CORE_OPERATIONAL_TABS = [
+    "MID",
+    "IDENTITAS",
+    "KPI",
+    "PENCAPAIAN",
+    "T-CODE",
+]
+
+# Tab yang dikunci khusus (tidak boleh bocor ke pencarian umum)
+RESTRICTED_TABS_LOWER = {
+    "insentif",
+    "data bi insentif",
+    "log_chat",
+    "warehouse damage",
+    "daftar_tabel",
+}
+
+# 3. Inject CSS Sticky Header/Menu Bar & Branding PWA
 st.markdown(
-    "<head><title>DC Marunda AI</title><meta name='apple-mobile-web-app-title' content='DC Marunda AI'><meta name='application-name' content='DC Marunda AI'><link rel='icon' type='image/png' href='logo.png'><link rel='apple-touch-icon' href='logo.png'><link rel='shortcut icon' href='logo.png'></head>",
+    """
+    <head>
+        <title>DC Marunda AI</title>
+        <meta name='apple-mobile-web-app-title' content='DC Marunda AI'>
+        <meta name='application-name' content='DC Marunda AI'>
+        <link rel='icon' type='image/png' href='logo.png'>
+        <link rel='apple-touch-icon' href='logo.png'>
+        <link rel='shortcut icon' href='logo.png'>
+    </head>
+    <style>
+        /* Pastikan top bar Streamlit tidak tembus pandang saat konten di-scroll */
+        header[data-testid="stHeader"] {
+            background-color: var(--background-color, #0e1117) !important;
+            z-index: 999 !important;
+        }
+        /* Freeze / Sticky Bar untuk Header & Menu Layanan */
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) {
+            position: sticky !important;
+            top: 2.85rem !important;
+            z-index: 990 !important;
+            background-color: var(--background-color, #0e1117) !important;
+            padding-top: 0.35rem !important;
+            padding-bottom: 0.55rem !important;
+            margin-bottom: 0.4rem !important;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.25) !important;
+            box-shadow: 0 10px 20px -10px rgba(0, 0, 0, 0.8) !important;
+        }
+        /* Sembunyikan tinggi elemen penanda anchor sticky */
+        div[data-testid="stElementContainer"]:has(#dc-sticky-start),
+        div[data-testid="stElementContainer"]:has(#dc-sticky-end),
+        div.element-container:has(#dc-sticky-start),
+        div.element-container:has(#dc-sticky-end) {
+            height: 0px !important;
+            min-height: 0px !important;
+            margin: 0px !important;
+            padding: 0px !important;
+            overflow: hidden !important;
+        }
+        /* Baris Judul Ringkas (Tetap Sejajar di HP & PC) */
+        .dc-top-brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 6px;
+        }
+        .dc-top-brand img {
+            width: 42px;
+            height: 42px;
+            border-radius: 9px;
+            object-fit: contain;
+            background: #ffffff;
+            padding: 2px;
+            flex-shrink: 0;
+        }
+        .dc-top-brand-title {
+            font-size: 1.45rem;
+            font-weight: 800;
+            margin: 0;
+            line-height: 1.2;
+            color: var(--text-color, #f8fafc);
+        }
+        /* Rapatkan jarak radio menu di dalam sticky bar */
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) div[data-testid="stRadio"] > div {
+            gap: 0.45rem !important;
+        }
+    </style>
+    """,
     unsafe_allow_html=True
 )
 
-# 3. Header Tampilan Aplikasi dengan Logo
-col1, col2 = st.columns([1, 5])
-with col1:
-    st.image("logo.png", width=65)
-with col2:
-    st.title("DC Marunda AI")
+@st.cache_data(show_spinner=False)
+def get_logo_base64(path="logo.png"):
+    try:
+        with open(path, "rb") as f:
+            return base64.b64encode(f.read()).decode("utf-8")
+    except Exception:
+        return ""
 
 # 4. Ambil Secrets dari Streamlit
 raw_keys = [
@@ -58,17 +149,54 @@ MONTH_MAP_ID = {
     "desember": 12, "des": 12, "dec": 12, "december": 12,
 }
 
-@st.cache_data(ttl=15)
-def load_sheet_df(sheet_id, tab_name):
+# =========================================================================
+# ENGINE PEMBACA GOOGLE SHEET ANTI-GAGAL (TIDAK PERNAH CACHE DATA ERROR)
+# =========================================================================
+@st.cache_data(ttl=90, show_spinner=False)
+def _fetch_sheet_from_google(sheet_id, tab_name):
     encoded_tab = quote(str(tab_name).strip())
     url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&sheet={encoded_tab}"
+    resp = requests.get(url, timeout=12)
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    head_sample = resp.text[:300].lower()
+    if "<!doctype html" in head_sample or "<html" in head_sample:
+        raise RuntimeError("Invalid HTML response from Google Sheets")
+    df = pd.read_csv(io.StringIO(resp.text), dtype=str)
+    df = df.dropna(how="all")
+    df.columns = [str(col).strip() for col in df.columns]
+    # Buang kolom kosong 'Unnamed: ...' jika seluruh isinya kosong
+    valid_cols = [c for c in df.columns if not (c.lower().startswith("unnamed:") and df[c].isna().all())]
+    return df[valid_cols].reset_index(drop=True)
+
+def load_sheet_df(sheet_id, tab_name):
+    backup_key = f"_backup_df_{str(tab_name).strip().lower()}"
     try:
-        df = pd.read_csv(url, dtype=str)
-        df = df.dropna(how="all")
-        df.columns = [str(col).strip() for col in df.columns]
+        df = _fetch_sheet_from_google(sheet_id, tab_name)
+        if not df.empty:
+            st.session_state[backup_key] = df
         return df
     except Exception:
+        if backup_key in st.session_state:
+            return st.session_state[backup_key]
         return pd.DataFrame()
+
+def get_active_operational_tabs(sheet_id):
+    tabs = list(CORE_OPERATIONAL_TABS)
+    existing_lower = {t.lower() for t in tabs}
+
+    # Cek apakah ada tab 'DAFTAR_TABEL' di Google Sheet untuk ekspansi otomatis
+    df_reg = load_sheet_df(sheet_id, "DAFTAR_TABEL")
+    if not df_reg.empty:
+        first_col_lower = df_reg.columns[0].lower()
+        # Pastikan bukan fallback gviz ke tab pertama (MID)
+        if any(k in first_col_lower for k in ["tab", "sheet", "tabel", "nama"]):
+            for raw_name in df_reg.iloc[:, 0].dropna().astype(str):
+                t_clean = raw_name.strip()
+                if t_clean and t_clean.lower() not in existing_lower and t_clean.lower() not in RESTRICTED_TABS_LOWER:
+                    tabs.append(t_clean)
+                    existing_lower.add(t_clean.lower())
+    return tabs
 
 def df_to_clean_table(df):
     if df.empty:
@@ -77,14 +205,8 @@ def df_to_clean_table(df):
     separator = "| " + " | ".join(["---"] * len(df.columns)) + " |"
     rows = []
     for _, row in df.fillna("-").iterrows():
-        rows.append("| " + " | ".join(str(val).replace("\n", " ") for val in row.values) + " |")
+        rows.append("| " + " | ".join(str(val).replace("\r", "").replace("\n", " ; ").replace("|", "/") for val in row.values) + " |")
     return "\n".join([header, separator] + rows)
-
-def load_sheet_tab(sheet_id, tab_name):
-    df = load_sheet_df(sheet_id, tab_name)
-    if not df.empty:
-        return f"\n--- DATA TAB: {tab_name} ---\n" + df_to_clean_table(df)
-    return ""
 
 def validate_and_get_user(sheet_id, nik_input):
     if not nik_input or not str(nik_input).strip():
@@ -171,7 +293,7 @@ def get_box_col_name(df):
     return next((c for c in df.columns if "total box" in c.lower()), "Qty" if "Qty" in df.columns else None)
 
 # =========================================================================
-# ENGINE VISUALISASI GRAFIK 3D INTERAKTIF (TANPA LIBRARY TAMBAHAN)
+# ENGINE VISUALISASI GRAFIK 3D INTERAKTIF
 # =========================================================================
 def adjust_hex_color(hex_str, factor):
     h = str(hex_str).lstrip("#")
@@ -203,7 +325,6 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
     if not items:
         return
     n = len(items)
-    compact_mode = n > 10
 
     if n <= 6:
         slot_w, bar_w, dx, dy = 96, 44, 14, 10
@@ -237,7 +358,6 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
     grid_list = []
     bars_list = []
 
-    # Dinding Belakang & Lantai Panggung 3D
     wall_back = (
         f'<polygon points="{left_pad + dx},{top_pad - dy} {left_pad + plot_w + dx},{top_pad - dy} '
         f'{left_pad + plot_w + dx},{base_y - dy} {left_pad + dx},{base_y - dy}" '
@@ -254,7 +374,6 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
         f'fill="rgba(51,65,85,0.45)" stroke="rgba(148,163,184,0.25)" stroke-width="1" />'
     )
 
-    # Garis Grid Sumbu Y 3D
     for i in range(5):
         ratio = i / 4.0
         g_val = y_max * ratio
@@ -266,7 +385,6 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
             f'<text x="{left_pad - 8}" y="{gy + 4:.1f}" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="sans-serif">{html.escape(lbl_y)}</text>'
         )
 
-    # Gambar Balok 3D + Angka Header Data
     start_x = left_pad + (plot_w - n * slot_w) / 2.0
     for idx, it in enumerate(items):
         val = float(it["value"])
@@ -301,7 +419,6 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
             f'{x + bar_w + dx:.1f},{base_y - dy:.1f} {x + bar_w:.1f},{base_y:.1f}" fill="{side_col}" />'
         )
 
-        # Posisi Angka Header di Atas Atap 3D
         hx = x + (bar_w / 2.0) + (dx * 0.55)
         hy = y - dy - 6.0
         if lbl_angle == 0:
@@ -318,7 +435,6 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
                 f'style="paint-order:stroke;stroke:#0e1117;stroke-width:3px;stroke-linejoin:round;">{safe_disp}</text>'
             )
 
-        # Label Kategori Sumbu X
         lx = x + bar_w / 2.0
         ly = base_y + 14
         if n <= 6:
@@ -391,7 +507,7 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
             let left = e.clientX + 14;
             let top = e.clientY - 12;
             if (left + r.width > window.innerWidth - pad) left = e.clientX - r.width - 14;
-            if (top + r.height > window.innerHeight - pad) top = window.innerHeight - r.height - pad;
+            if (top + r.height > window.innerHeight - pad) top = e.clientY - r.height - pad;
             if (top < pad) top = pad;
             if (left < pad) left = pad;
             tip.style.left = left + 'px';
@@ -423,7 +539,7 @@ def render_3d_pie_chart(slices_data):
     labels_svg = []
     legend_items_html = []
 
-    cur_angle = 1.5 * math.pi  # Mulai dari arah jam 12 searah jarum jam
+    cur_angle = 1.5 * math.pi
     single_slice = len(slices_data) == 1
 
     for idx, s in enumerate(slices_data):
@@ -443,7 +559,6 @@ def render_3d_pie_chart(slices_data):
         safe_rp = html.escape(str(s["rp_text"]), quote=True)
         safe_tip = html.escape(str(s["tooltip"]), quote=True)
 
-        # 1. Dinding Samping Silinder 3D (Bagian Depan Sudut 0 s/d Pi)
         if single_slice:
             vis_arcs = [(0.0, math.pi)]
         else:
@@ -465,7 +580,6 @@ def render_3d_pie_chart(slices_data):
             )
             walls_svg.append(f'<path d="{wall_d}" fill="{side_col}" class="pie-part-{idx}" data-tip="{safe_tip}" />')
 
-        # 2. Permukaan Atas Irisan 3D Pie
         defs_grad = (
             f'<radialGradient id="{grad_id}" cx="38%" cy="35%" r="70%">'
             f'<stop offset="0%" stop-color="{top_hi}" />'
@@ -492,7 +606,6 @@ def render_3d_pie_chart(slices_data):
                 f'class="pie-slice pie-part-{idx}" data-tip="{safe_tip}" />'
             )
 
-        # 3. Label Persentase di Atas Irisan (>= 4.5%)
         if pct >= 4.5:
             mid_a = t1 + span / 2.0
             lx = cx + rx * 0.64 * math.cos(mid_a)
@@ -504,7 +617,6 @@ def render_3d_pie_chart(slices_data):
                 f'{pct:.1f}%</text>'
             )
 
-        # 4. Kartu Legenda Interaktif Top 10 + Others
         legend_items_html.append(
             f'<div class="leg-item" data-idx="{idx}" data-tip="{safe_tip}">'
             f'  <span class="leg-dot" style="background:{col};"></span>'
@@ -596,7 +708,7 @@ def render_3d_pie_chart(slices_data):
           let left = e.clientX + 14;
           let top = e.clientY - 12;
           if (left + r.width > window.innerWidth - pad) left = e.clientX - r.width - 14;
-          if (top + r.height > window.innerHeight - pad) top = window.innerHeight - r.height - pad;
+          if (top + r.height > window.innerHeight - pad) top = e.clientY - r.height - pad;
           if (top < pad) top = pad;
           if (left < pad) left = pad;
           tip.style.left = left + 'px';
@@ -679,7 +791,226 @@ def on_card_pill_change(f_key, row_b_num, w_key, l2c):
     picked_val = st.session_state.get(w_key)
     st.session_state[f_key][row_b_num] = l2c.get(picked_val, "") if picked_val else ""
 
-def get_damage_analytics_context(sheet_id):
+# =========================================================================
+# ENGINE PENCARIAN OPERASIONAL MULTI-TABEL UNIVERSAL (ANTI-MENGARANG)
+# =========================================================================
+STOPWORDS_ID = {
+    "apa", "apakah", "siapa", "saja", "aja", "yang", "di", "ke", "dari", "dan", "atau",
+    "untuk", "buat", "pada", "dengan", "sama", "itu", "ini", "ada", "berapa", "gimana",
+    "bagaimana", "tolong", "dong", "ya", "yah", "kak", "pak", "mas", "bro", "bos", "min",
+    "mau", "tanya", "nanya", "cari", "cek", "lihat", "info", "data", "soal", "tentang",
+    "kasih", "tau", "tahu", "dong", "saya", "aku", "kamu", "nya", "kah", "sih", "kok",
+    "kalau", "kalo", "misal", "adalah", "dalam", "per", "se", "isi"
+}
+
+def extract_search_features(query_str):
+    q_norm = str(query_str).lower().strip()
+    # Normalisasi desimal koma ke titik pada angka (contoh: 1,5 kg -> 1.5 kg)
+    q_norm = re.sub(r'(\d),(\d)', r'\1.\2', q_norm)
+
+    # Deteksi pola jam spesifik (contoh: jam 6, pukul 18:30, 06.00)
+    time_regexes = []
+    for m in re.finditer(r'(?:jam|pukul|masuk)\s*(\d{1,2})(?:[:.](\d{2}))?\b|\b(\d{1,2})[:.](\d{2})\b', q_norm):
+        hr = int(m.group(1) if m.group(1) is not None else m.group(3))
+        mn = m.group(2) if m.group(2) is not None else (m.group(4) if m.group(4) is not None else "00")
+        if 0 <= hr <= 24:
+            # Regex batas angka agar 6:00 tidak nyangkut ke 16:00
+            time_regexes.append(rf'(?<![0-9])0?{hr}[:.]{mn}\b')
+
+    # Deteksi pola Zona spesifik (contoh: zone a, zona e, zone bc, zone cg)
+    zone_regexes = []
+    for m in re.finditer(r'\bzon[ea]\s*[-_]?\s*([a-z]{1,3})\b', q_norm):
+        z_code = m.group(1)
+        if z_code not in {"ini", "itu", "apa"}:
+            zone_regexes.append(rf'\bzon[ea]\s*[-_]?\s*{re.escape(z_code)}\b')
+
+    # Deteksi pola Week spesifik (contoh: week 1, minggu 2)
+    week_tokens = []
+    for m in re.finditer(r'\b(?:week|minggu)\s*(\d+)\b', q_norm):
+        week_tokens.append(f"week {m.group(1)}")
+
+    # Token kata & angka (termasuk pemisahan angka+satuan seperti 650gr -> 650gr & 650)
+    raw_tokens = re.findall(r'[a-z0-9]+(?:\.[0-9]+)?%?', q_norm)
+    tokens = []
+    for t in raw_tokens:
+        if t in STOPWORDS_ID:
+            continue
+        if len(t) >= 2 or t.isdigit():
+            tokens.append(t)
+            m_unit = re.match(r'^(\d+(?:\.\d+)?)(gr|kg|ml|lt|ltr|pcs|box|pac|sct|btl)$', t)
+            if m_unit and len(m_unit.group(1)) >= 2:
+                tokens.append(m_unit.group(1))
+
+    tokens = list(dict.fromkeys(tokens))
+    return {
+        "q_norm": q_norm,
+        "tokens": tokens,
+        "time_regexes": time_regexes,
+        "zone_regexes": zone_regexes,
+        "week_tokens": week_tokens,
+    }
+
+def search_single_operational_tab(df, tab_name, features):
+    if df.empty:
+        return 0, ""
+
+    q_norm = features["q_norm"]
+    tokens = list(features["tokens"])
+    time_regexes = features["time_regexes"]
+    zone_regexes = features["zone_regexes"]
+    week_tokens = features["week_tokens"]
+
+    df_work = df.copy()
+    # Bersihkan akhiran .0 pada kolom kode/ID
+    for c in df_work.columns:
+        if any(k in c.lower() for k in ["mid", "nik"]):
+            df_work[c] = df_work[c].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
+
+    # Khusus tab seperti PENCAPAIAN yang Tanggalnya hanya tertulis di baris pertama
+    if "Tanggal" in df_work.columns and len(df_work) > 3:
+        non_empty_tgl = df_work["Tanggal"].dropna().astype(str).str.strip()
+        non_empty_tgl = non_empty_tgl[non_empty_tgl != ""]
+        if len(non_empty_tgl) == 1:
+            df_work["Tanggal"] = non_empty_tgl.iloc[0]
+
+    row_blob = (
+        df_work.fillna("")
+        .astype(str)
+        .apply(lambda r: " ".join(r.values), axis=1)
+        .str.lower()
+        .str.replace(r'(\d),(\d)', r'\1.\2', regex=True)
+    )
+    col_blob = " ".join(df_work.columns).lower()
+    tab_lower = tab_name.lower()
+
+    # 1. Cek pencarian khusus "satu MG2 / varian sama" jika tab punya kolom MID & MG2
+    mid_col = next((c for c in df_work.columns if c.lower() == "mid" or "mid" in c.lower()), None)
+    mg2_col = next((c for c in df_work.columns if "mg2" in c.lower()), None)
+    if mid_col and mg2_col and any(p in q_norm for p in ["mg2", "satu mg", "sama dengan"]):
+        for t in tokens:
+            if t.isdigit() and len(t) >= 4:
+                exact_m = df_work[df_work[mid_col] == t]
+                if not exact_m.empty:
+                    target_mg2 = str(exact_m.iloc[0][mg2_col]).strip()
+                    sib_df = df_work[df_work[mg2_col].astype(str).str.strip().str.lower() == target_mg2.lower()]
+                    if not sib_df.empty:
+                        header = f"\n--- DATA TAB [{tab_name}] — BARANG SATU MG2 ({target_mg2}) DENGAN MID {t} (TOTAL {len(sib_df)} VARIAN) ---\n"
+                        return 120, header + df_to_clean_table(sib_df.head(40))
+
+    scores = pd.Series(0, index=df_work.index, dtype=int)
+    tab_header_bonus = 0
+
+    if tab_lower in q_norm:
+        tab_header_bonus += 15
+    for wk in week_tokens:
+        if wk in col_blob:
+            tab_header_bonus += 20
+
+    # 2. Pencocokan Jam Jadwal secara presisi (6:00 tidak bocor ke 16:00)
+    jadwal_cols = [c for c in df_work.columns if any(k in c.lower() for k in ["jadwal", "masuk", "shift", "jam"])]
+    if time_regexes and jadwal_cols:
+        for rx in time_regexes:
+            t_cond = pd.Series(False, index=df_work.index)
+            for jc in jadwal_cols:
+                t_cond = t_cond | df_work[jc].fillna("").astype(str).str.contains(rx, regex=True, na=False)
+            scores += t_cond.astype(int) * 35
+
+    # 3. Pencocokan Zona secara presisi (Zone A tidak bocor ke semua Zone)
+    if zone_regexes:
+        for z_rx in zone_regexes:
+            z_cond = row_blob.str.contains(z_rx, regex=True, na=False)
+            scores += z_cond.astype(int) * 35
+
+    # 4. Pencocokan Exact ID (MID / NIK / Tcode / MG2) & Substring Token
+    id_cols = [c for c in df_work.columns if any(k in c.lower() for k in ["mid", "nik", "tcode", "mg2"])]
+    unmatched_long_tokens = []
+
+    for t in tokens:
+        if t in col_blob:
+            tab_header_bonus += 6
+
+        exact_id_hit = pd.Series(False, index=df_work.index)
+        for ic in id_cols:
+            exact_id_hit = exact_id_hit | (df_work[ic].fillna("").astype(str).str.strip().str.lower() == t)
+
+        sub_hit = row_blob.str.contains(re.escape(t), regex=True, na=False)
+
+        if exact_id_hit.any():
+            scores += exact_id_hit.astype(int) * 65
+        if sub_hit.any():
+            weight = 18 if (t.isdigit() and len(t) >= 4) else (12 if len(t) >= 4 else 7)
+            scores += sub_hit.astype(int) * weight
+        elif len(t) >= 5 and not t.isdigit():
+            unmatched_long_tokens.append(t)
+
+    # 5. Toleransi Salah Ketik / Ejaan Tabel (contoh: shelf<->shefl, adjustment<->adjusment, release<->realese)
+    if unmatched_long_tokens:
+        vocab = set(re.findall(r'[a-z]{4,}', col_blob + " " + " ".join(row_blob.head(600).tolist())))
+        for ut in unmatched_long_tokens:
+            close = difflib.get_close_matches(ut, vocab, n=2, cutoff=0.78)
+            for cw in close:
+                if cw in col_blob:
+                    tab_header_bonus += 8
+                f_hit = row_blob.str.contains(re.escape(cw), regex=True, na=False)
+                if f_hit.any():
+                    scores += f_hit.astype(int) * 10
+
+    # 6. Penanganan Pertanyaan Ranking ("tertinggi", "terbanyak", "terendah") pada Tabel Angka (seperti PENCAPAIAN / KPI)
+    is_ranking_q = any(w in q_norm for w in ["tertinggi", "terbanyak", "terbesar", "paling tinggi", "paling banyak", "top", "juara", "terendah", "terkecil", "paling sedikit"])
+    matched_df = df_work[scores > 0].copy()
+
+    if not matched_df.empty:
+        matched_df["_score"] = scores[scores > 0]
+        max_s = int(matched_df["_score"].max())
+        # Ambil baris dengan skor relevan tertinggi (minimal 55% dari skor puncak agar hasil fokus & akurat)
+        threshold = max(7, int(max_s * 0.55))
+        strong_df = matched_df[matched_df["_score"] >= threshold].sort_values(by="_score", ascending=False)
+        total_strong = len(strong_df)
+        out_df = strong_df.drop(columns=["_score"]).head(35)
+        best_tab_score = max_s + tab_header_bonus
+        header = (
+            f"\n--- DATA TAB [{tab_name}] "
+            f"(DITEMUKAN TOTAL {total_strong} BARIS RELEVAN, MENAMPILKAN {len(out_df)} BARIS) ---\n"
+        )
+        return best_tab_score, header + df_to_clean_table(out_df)
+
+    # Jika tidak ada baris spesifik yang cocok tapi nama tab/kolom cocok (atau tabel referensi kecil seperti KPI & T-CODE)
+    if tab_header_bonus >= 10 or (len(df_work) <= 35 and is_ranking_q):
+        if is_ranking_q and len(df_work) > 15:
+            # Urutkan berdasarkan kolom numerik yang paling cocok dengan pertanyaan
+            best_num_col = None
+            for c in df_work.columns:
+                c_low = c.lower()
+                if any(wk in c_low for wk in week_tokens) or any(t in c_low for t in tokens):
+                    num_try = pd.to_numeric(df_work[c].fillna("").astype(str).str.replace(r'[^0-9.-]', '', regex=True), errors='coerce')
+                    if num_try.notna().sum() > 3:
+                        best_num_col = c
+                        break
+            if not best_num_col:
+                for c in df_work.columns:
+                    if any(k in c.lower() for k in ["qty", "box", "total", "nilai", "week", "pencapaian"]):
+                        num_try = pd.to_numeric(df_work[c].fillna("").astype(str).str.replace(r'[^0-9.-]', '', regex=True), errors='coerce')
+                        if num_try.notna().sum() > 3:
+                            best_num_col = c
+                            break
+            if best_num_col:
+                df_work["_num_rank"] = pd.to_numeric(df_work[best_num_col].fillna("").astype(str).str.replace(r'[^0-9.-]', '', regex=True), errors='coerce').fillna(-1)
+                asc_flag = any(w in q_norm for w in ["terendah", "terkecil", "paling sedikit"])
+                if asc_flag:
+                    df_ranked = df_work[df_work["_num_rank"] > 0].sort_values(by="_num_rank", ascending=True)
+                else:
+                    df_ranked = df_work.sort_values(by="_num_rank", ascending=False)
+                out_df = df_ranked.drop(columns=["_num_rank"]).head(20)
+                header = f"\n--- DATA TAB [{tab_name}] (DIURUTKAN BERDASARKAN '{best_num_col}', TOTAL {len(df_work)} BARIS) ---\n"
+                return tab_header_bonus + 25, header + df_to_clean_table(out_df)
+
+        out_df = df_work.head(40)
+        header = f"\n--- DATA TAB [{tab_name}] (TOTAL {len(df_work)} BARIS) ---\n"
+        return max(12, tab_header_bonus), header + df_to_clean_table(out_df)
+
+    return 0, ""
+
+def get_damage_analytics_context(sheet_id, query=""):
     df = load_sheet_df(sheet_id, "Warehouse Damage")
     if df.empty:
         return "\n--- DATA WAREHOUSE DAMAGE: Kosong atau tidak ditemukan ---\n"
@@ -691,10 +1022,30 @@ def get_damage_analytics_context(sheet_id):
     
     summary_parts = ["\n--- ANALISA & REKAPITULASI DATA WAREHOUSE DAMAGE (SATUAN: TOTAL BOX) ---"]
     summary_parts.append(
-        f"Total Keseluruhan Item: {len(df_calc)} baris | "
+        f"Total Keseluruhan Data: {len(df_calc)} baris | "
         f"Total Damage: {format_box(df_calc['Box_Num'].sum())} Box | "
         f"Total Nilai Rupiah: {format_rupiah(df_calc['Harga_Num'].sum())}"
     )
+
+    # Filter spesifik jika user menanyakan MID / Brand / Zona / Tanggal tertentu pada data Damage
+    if query:
+        feat = extract_search_features(query)
+        dmg_ignore = {"damage", "rusak", "bad", "stock", "bs", "reason", "warehouse", "laporan", "total", "nilai", "harga", "box", "bulan", "tahun", "brand", "zona", "zone", "termahal", "terbanyak", "tertinggi"}
+        specific_tokens = [t for t in feat["tokens"] if t not in dmg_ignore and not (t.isdigit() and len(t) == 4 and t.startswith("202"))]
+        if specific_tokens:
+            blob = df_calc.fillna("").astype(str).apply(lambda r: " ".join(r.values), axis=1).str.lower()
+            cond = pd.Series(True, index=df_calc.index)
+            for st_tok in specific_tokens:
+                cond = cond & blob.str.contains(re.escape(st_tok), regex=True, na=False)
+            sub_dmg = df_calc[cond]
+            if not sub_dmg.empty:
+                show_cols = [c for c in df.columns]
+                summary_parts.append(
+                    f"\n[HASIL FILTER SPESIFIK WAREHOUSE DAMAGE UNTUK '{' '.join(specific_tokens)}' — "
+                    f"DITEMUKAN {len(sub_dmg)} BARIS | TOTAL: {format_box(sub_dmg['Box_Num'].sum())} Box | "
+                    f"NILAI: {format_rupiah(sub_dmg['Harga_Num'].sum())}]:\n"
+                    + df_to_clean_table(sub_dmg[show_cols].head(25))
+                )
     
     if "Bulan" in df_calc.columns:
         monthly_rows = []
@@ -725,127 +1076,23 @@ def get_damage_analytics_context(sheet_id):
         rekap_brand = rekap_brand.sort_values(by="Total_Nilai", ascending=False)
         rekap_brand["Total_Box"] = rekap_brand["Total_Box"].apply(format_box) + " Box"
         rekap_brand["Total_Nilai"] = rekap_brand["Total_Nilai"].apply(format_rupiah)
-        summary_parts.append("\n[REKAP TOP 15 BRAND (URUT NILAI TERTINGGI)]:\n" + df_to_clean_table(rekap_brand.head(15)))
+        summary_parts.append("\n[REKAP TOP 15 BRAND DAMAGE (URUT NILAI TERTINGGI)]:\n" + df_to_clean_table(rekap_brand.head(15)))
         
     if "Zona" in df_calc.columns:
         rekap_zona = df_calc.groupby("Zona", dropna=False).agg(Total_Box=("Box_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
         rekap_zona = rekap_zona.sort_values(by="Total_Box", ascending=False)
         rekap_zona["Total_Box"] = rekap_zona["Total_Box"].apply(format_box) + " Box"
         rekap_zona["Total_Nilai"] = rekap_zona["Total_Nilai"].apply(format_rupiah)
-        summary_parts.append("\n[REKAP PER ZONA]:\n" + df_to_clean_table(rekap_zona))
+        summary_parts.append("\n[REKAP DAMAGE PER ZONA]:\n" + df_to_clean_table(rekap_zona))
         
     if "Reason" in df_calc.columns:
         df_calc["Reason_Clean"] = df_calc["Reason"].fillna("Belum Diisi").replace("", "Belum Diisi")
         rekap_reason = df_calc.groupby("Reason_Clean").agg(Total_Box=("Box_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
         rekap_reason["Total_Box"] = rekap_reason["Total_Box"].apply(format_box) + " Box"
         rekap_reason["Total_Nilai"] = rekap_reason["Total_Nilai"].apply(format_rupiah)
-        summary_parts.append("\n[REKAP PER REASON]:\n" + df_to_clean_table(rekap_reason))
+        summary_parts.append("\n[REKAP DAMAGE PER REASON]:\n" + df_to_clean_table(rekap_reason))
 
-    summary_parts.append("\n[DETAIL DATA WAREHOUSE DAMAGE (30 BARIS TERAKHIR)]:\n" + df_to_clean_table(df.tail(30)))
     return "\n".join(summary_parts)
-
-def search_identitas_data(sheet_id, query):
-    df = load_sheet_df(sheet_id, "IDENTITAS")
-    if df.empty:
-        df = load_sheet_df(sheet_id, "INDENTITAS")
-    if df.empty:
-        return "\n--- DATA TAB IDENTITAS TIDAK TERSEDIA ---\n"
-    
-    words = [w.strip() for w in query.lower().split() if len(w.strip()) > 0]
-    ignore_words = {"siapa", "saja", "yang", "masuk", "jam", "pukul", "hari", "ini", "besok", "di", "mana", "berapa", "tolong", "cek", "ada", "apa", "mau", "tanya", "soal", "info", "data"}
-    clean_words = [w for w in words if w not in ignore_words]
-    
-    search_series = df.fillna("").astype(str).apply(lambda row: " ".join(row.values), axis=1).str.lower()
-    
-    time_query = None
-    for w in words:
-        if ":" in w:
-            time_query = w
-            break
-        elif w.isdigit() and len(w) <= 2:
-            time_query = f"{w}:00"
-            break
-
-    filtered_df = pd.DataFrame()
-    if time_query:
-        jadwal_cols = [c for c in df.columns if "jadwal" in c.lower() or "masuk" in c.lower()]
-        if jadwal_cols:
-            cond = pd.Series(False, index=df.index)
-            for jc in jadwal_cols:
-                cond = cond | df[jc].astype(str).str.contains(time_query, regex=False, na=False)
-            filtered_df = df[cond]
-
-    if filtered_df.empty and clean_words:
-        cond = pd.Series(False, index=df.index)
-        for w in clean_words:
-            if len(w) > 1:
-                cond = cond | search_series.str.contains(w, regex=False, na=False)
-        filtered_df = df[cond]
-
-    if not filtered_df.empty:
-        return f"\n--- DATA IDENTITAS & JADWAL KARYAWAN (DITEMUKAN {len(filtered_df)} ORANG RELEVAN) ---\n" + df_to_clean_table(filtered_df.head(25))
-    
-    return "\n--- DATA TABEL IDENTITAS: TIDAK DITEMUKAN ---\n"
-
-def search_mid_data(sheet_id, query):
-    df_mid = load_sheet_df(sheet_id, "MID")
-    if df_mid.empty:
-        return "\n--- DATA TAB: MID kosong atau tidak ditemukan ---\n"
-    
-    words = [w.strip() for w in query.lower().split() if len(w.strip()) > 0]
-    filtered_df = pd.DataFrame()
-    
-    mid_col = next((c for c in df_mid.columns if "mid" in c.lower()), df_mid.columns[0])
-    desc_col = next((c for c in df_mid.columns if "desc" in c.lower()), df_mid.columns[1] if len(df_mid.columns)>1 else df_mid.columns[0])
-    mg2_col = next((c for c in df_mid.columns if "mg2" in c.lower() or "mg" in c.lower()), df_mid.columns[2] if len(df_mid.columns)>2 else None)
-    
-    df_mid[mid_col] = df_mid[mid_col].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
-    
-    if any(k in query.lower() for k in ["mg2", "satu mg", "sama dengan"]):
-        target_mg2 = None
-        if mg2_col:
-            for word in words:
-                exact_mid_match = df_mid[df_mid[mid_col] == word]
-                if not exact_mid_match.empty:
-                    target_mg2 = exact_mid_match.iloc[0][mg2_col]
-                    break
-        if target_mg2 and mg2_col:
-            filtered_df = df_mid[df_mid[mg2_col].astype(str).str.strip().str.lower() == str(target_mg2).strip().lower()]
-
-    if filtered_df.empty:
-        for word in words:
-            if word.isdigit() and len(word) >= 4:
-                exact_mid = df_mid[df_mid[mid_col] == word]
-                if not exact_mid.empty:
-                    filtered_df = exact_mid
-                    break
-
-    if filtered_df.empty:
-        search_series = df_mid[mid_col].fillna("").astype(str) + " " + df_mid[desc_col].fillna("").astype(str)
-        if mg2_col:
-            search_series += " " + df_mid[mg2_col].fillna("").astype(str)
-        search_series = search_series.str.lower()
-        
-        ignore_words = {"ada", "berapa", "varian", "yang", "ukurannya", "ukuran", "saja", "apa", "sama", "dengan", "ok", "kalau", "saya", "mau", "cari", "tanya", "soal", "mid", "barang", "produk", "info"}
-        clean_words = [w for w in words if w not in ignore_words and len(w) > 0]
-        
-        if clean_words:
-            condition = pd.Series(True, index=df_mid.index)
-            for word in clean_words:
-                condition = condition & search_series.str.contains(word, regex=False, na=False)
-            filtered_df = df_mid[condition]
-            
-            if filtered_df.empty:
-                loose_condition = pd.Series(False, index=df_mid.index)
-                for word in clean_words:
-                    if len(word) > 2:
-                        loose_condition = loose_condition | search_series.str.contains(word, regex=False, na=False)
-                filtered_df = df_mid[loose_condition]
-
-    if not filtered_df.empty:
-        return f"\n--- DATA TAB MID (HASIL PENCARIAN RELEVAN) ---\n" + df_to_clean_table(filtered_df.head(30))
-    
-    return "\n--- DATA TAB MID: TIDAK DITEMUKAN BARANG YANG COCOK DENGAN PENCARIAN INI ---\n"
 
 def get_user_insentif_data(sheet_id, user_nik, query):
     df_insentif = load_sheet_df(sheet_id, "INSENTIF")
@@ -880,6 +1127,93 @@ def get_user_insentif_data(sheet_id, user_nik, query):
             
     return "\n--- STATUS KEAMANAN INSENTIF: Kolom Kata Kunci tidak ditemukan di sheet INSENTIF ---\n"
 
+def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query=""):
+    q_low = query.lower()
+    sections = []
+
+    # 1. Cek Gerbang Keamanan Insentif
+    df_ins = load_sheet_df(sheet_id, "INSENTIF")
+    user_has_keyword_in_query = False
+    if not df_ins.empty:
+        nik_c = next((c for c in df_ins.columns if "nik" in c.lower()), df_ins.columns[0])
+        key_c = next((c for c in df_ins.columns if "kunci" in c.lower() or "pass" in c.lower() or "sandi" in c.lower()), None)
+        if key_c:
+            df_ins[nik_c] = df_ins[nik_c].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
+            u_row = df_ins[df_ins[nik_c] == str(user_nik).strip()]
+            if not u_row.empty:
+                kw = str(u_row.iloc[0][key_c]).strip().lower()
+                if kw and kw != "nan" and kw in q_low:
+                    user_has_keyword_in_query = True
+
+    if user_has_keyword_in_query or any(k in q_low for k in ["insentif", "kata kunci", "bonus"]):
+        sections.append(get_user_insentif_data(sheet_id, user_nik, query))
+        if user_has_keyword_in_query:
+            return "\n".join(sections)
+
+    # 2. Pindai Paralel Seluruh Tab Operasional (Termasuk Tab Baru di DAFTAR_TABEL)
+    active_tabs = get_active_operational_tabs(sheet_id)
+    features = extract_search_features(query)
+
+    scored_results = []
+    df_mid_ref = None
+    for t_name in active_tabs:
+        df_t = load_sheet_df(sheet_id, t_name)
+        if df_t.empty:
+            continue
+        if t_name.upper() == "MID":
+            df_mid_ref = df_t
+        elif df_mid_ref is not None and list(df_t.columns) == list(df_mid_ref.columns) and df_t.head(2).equals(df_mid_ref.head(2)):
+            # Abaikan jika Google gviz mengembalikan fallback tab pertama (MID) karena nama tab tidak ada
+            continue
+
+        sc, txt = search_single_operational_tab(df_t, t_name, features)
+        if sc > 0 and txt:
+            scored_results.append((sc, t_name, txt))
+
+    # 3. Konteks Pertanyaan Lanjutan (Follow-up pendek seperti "alamatnya dimana?" atau "kalau yang 190gr?")
+    if (not scored_results or max(x[0] for x in scored_results) < 15) and prev_user_query:
+        combined_features = extract_search_features(f"{prev_user_query} {query}")
+        for t_name in active_tabs:
+            if any(existing_t == t_name for _, existing_t, _ in scored_results):
+                continue
+            df_t = load_sheet_df(sheet_id, t_name)
+            if df_t.empty:
+                continue
+            sc, txt = search_single_operational_tab(df_t, t_name, combined_features)
+            if sc > 0 and txt:
+                scored_results.append((sc, t_name, txt))
+
+    scored_results.sort(key=lambda x: x[0], reverse=True)
+    for _, _, txt in scored_results[:4]:
+        sections.append(txt)
+
+    # 4. Sertakan Analisa Warehouse Damage jika ditanyakan atau relevan
+    damage_triggers = ["damage", "rusak", "bad stock", "bad-stock", "bs", "reason", "hama", "skr", "handling", "termahal"]
+    if any(k in q_low for k in damage_triggers) or (not sections and "brand" in q_low):
+        sections.append(get_damage_analytics_context(sheet_id, query))
+
+    # 5. Jika masih belum ketemu di mana pun, lampirkan daftar tab & kolom yang tersedia agar AI memberi arahan jelas
+    if not sections:
+        schema_info = []
+        for t_name in active_tabs:
+            df_t = load_sheet_df(sheet_id, t_name)
+            if not df_t.empty:
+                schema_info.append(f"- Tab {t_name}: kolom ({', '.join(df_t.columns[:10])})")
+        sections.append(
+            "\n--- HASIL PENCARIAN DATABASE: TIDAK DITEMUKAN BARIS YANG COCOK DENGAN KATA KUNCI TERSEBUT ---\n"
+            "Daftar Tabel Operasional yang aktif saat ini:\n" + "\n".join(schema_info)
+        )
+
+    return "\n".join(sections)
+
+def clean_llm_output(raw_text):
+    if not raw_text:
+        return ""
+    # Bersihkan blok <think>...</think> jika model reasoning terpilih
+    cleaned = re.sub(r'<think>.*?</think>', '', raw_text, flags=re.DOTALL)
+    cleaned = re.sub(r'<think>.*$', '', cleaned, flags=re.DOTALL)
+    return cleaned.strip()
+
 def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
     if not LOG_WEBHOOK_URL:
         return
@@ -898,50 +1232,9 @@ def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
     except Exception:
         pass
 
-def get_context_by_category(sheet_id, query, user_nik):
-    q = query.lower()
-    
-    df_ins = load_sheet_df(sheet_id, "INSENTIF")
-    user_has_keyword_in_query = False
-    if not df_ins.empty:
-        nik_c = next((c for c in df_ins.columns if "nik" in c.lower()), df_ins.columns[0])
-        key_c = next((c for c in df_ins.columns if "kunci" in c.lower() or "pass" in c.lower() or "sandi" in c.lower()), None)
-        if key_c:
-            df_ins[nik_c] = df_ins[nik_c].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
-            u_row = df_ins[df_ins[nik_c] == str(user_nik).strip()]
-            if not u_row.empty:
-                kw = str(u_row.iloc[0][key_c]).strip().lower()
-                if kw and kw != "nan" and kw in q:
-                    user_has_keyword_in_query = True
-
-    if user_has_keyword_in_query or any(k in q for k in ["insentif", "poin", "point", "kata kunci", "bonus"]):
-        return get_user_insentif_data(sheet_id, user_nik, query)
-
-    damage_keywords = ["damage", "rusak", "bad stock", "bad-stock", "bs", "reason", "hama", "skr", "handling", "brand", "termahal", "terbanyak"]
-    if any(k in q for k in damage_keywords):
-        return get_damage_analytics_context(sheet_id)
-        
-    mid_keywords = ["mid", "barang", "produk", "desc", "mg2", "pcs in box", "pcs inbox", "sebox", "shelf life", "expired", "ed", "75%", "varian", "ukuran"]
-    if any(k in q for k in mid_keywords):
-        return search_mid_data(sheet_id, query)
-        
-    elif any(k in q for k in ["kpi", "whu", "ofr"]):
-        return load_sheet_tab(sheet_id, "KPI")
-    elif any(k in q for k in ["pencapaian", "box", "pcs", "lead time"]):
-        return load_sheet_tab(sheet_id, "PENCAPAIAN")
-    elif any(k in q for k in ["tcode", "t-code", "code", "sap", "spkb", "wavepick", "running"]):
-        return load_sheet_tab(sheet_id, "T-CODE")
-        
-    identitas_keywords = ["jadwal", "shift", "masuk jam", "jam berapa", "libur", "inbound", "outbound", "checker", "leader", "spv", "kepala gudang", "no hp", "nomor hp", "alamat", "email", "tanggal lahir", "tempat lahir", "karyawan", "zone", "bpjs", "ktp"]
-    if any(k in q for k in identitas_keywords):
-        return search_identitas_data(sheet_id, query)
-
-    ident_res = search_identitas_data(sheet_id, query)
-    if "DITEMUKAN" in ident_res:
-        return ident_res
-    return search_mid_data(sheet_id, query)
-
-# 6. Sidebar Input NIK & Validasi Ketat
+# =========================================================================
+# 6. SIDEBAR ACCESS CONTROL & MANAJEMEN TABEL
+# =========================================================================
 st.sidebar.header("🔐 Access Control")
 user_nik = st.sidebar.text_input("Masukkan NIK Anda Sendiri:", value="", placeholder="Contoh: 5104001")
 st.sidebar.caption("⚠️ *Wajib menggunakan NIK pribadi Anda. Dilarang menggunakan NIK orang lain.*")
@@ -953,24 +1246,52 @@ if user_nik:
     is_valid_user, user_nama = validate_and_get_user(SHEET_ID, user_nik)
     if is_valid_user:
         st.sidebar.success(f"👤 **{user_nama}**\nNIK: `{user_nik}`")
+        if st.sidebar.button("🔄 Sinkronisasi Ulang Data Sheet", use_container_width=True):
+            st.cache_data.clear()
+            st.rerun()
+        with st.sidebar.expander("📚 Tabel Operasional Terhubung"):
+            connected_tabs = get_active_operational_tabs(SHEET_ID)
+            for tb in connected_tabs:
+                st.caption(f"✅ {tb}")
+            st.caption("✅ Warehouse Damage (Analitik)")
+            st.caption("🔒 INSENTIF (Terkunci Kata Kunci)")
+            st.caption("💡 *Tips: Tambah tab baru tanpa ubah kode dengan membuat sheet `DAFTAR_TABEL` (kolom A: `Nama Tab`).*")
     else:
         st.sidebar.error("❌ NIK Tidak Terdaftar di Data Karyawan!")
 else:
     st.sidebar.info("Masukkan NIK resmi Anda di tab **IDENTITAS** untuk membuka akses.")
 
-# 7. PILIHAN MODE UTAMA
-if is_valid_user:
-    st.markdown("---")
-    mode_pilihan = st.radio(
-        "Pilih Menu Layanan:",
-        ["📦 Tanya Operasional", "💬 Obrolan di Luar Operasional", "⚠️ Laporan Warehouse Damage"],
-        horizontal=True
-    )
-    st.markdown("---")
+# =========================================================================
+# 7. STICKY TOP BAR (LOGO + JUDUL + BAR MENU FREEZE SAAT SCROLL)
+# =========================================================================
+logo_b64 = get_logo_base64("logo.png")
+logo_img_tag = f'<img src="data:image/png;base64,{logo_b64}" alt="Logo">' if logo_b64 else "🏢"
 
-    # =========================================================================
-    # MODE 3: LAPORAN WAREHOUSE DAMAGE (KARTU HP + 3D ANALYTICS + FILTER TAHUN)
-    # =========================================================================
+sticky_top = st.container()
+with sticky_top:
+    st.markdown('<div id="dc-sticky-start"></div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="dc-top-brand">{logo_img_tag}<div class="dc-top-brand-title">DC Marunda AI</div></div>',
+        unsafe_allow_html=True
+    )
+    if is_valid_user:
+        mode_pilihan = st.radio(
+            "Pilih Menu Layanan:",
+            ["📦 Tanya Operasional", "💬 Obrolan di Luar Operasional", "⚠️ Laporan Warehouse Damage"],
+            horizontal=True,
+            label_visibility="collapsed"
+        )
+    else:
+        mode_pilihan = None
+    st.markdown('<div id="dc-sticky-end"></div>', unsafe_allow_html=True)
+
+# =========================================================================
+# 8. KONTEN UTAMA SESUAI MENU YANG DIPILIH
+# =========================================================================
+if is_valid_user:
+    # =====================================================================
+    # MODE 3: LAPORAN WAREHOUSE DAMAGE (KARTU HP + 3D ANALYTICS)
+    # =====================================================================
     if mode_pilihan == "⚠️ Laporan Warehouse Damage":
         col_title, col_ref = st.columns([4, 1])
         with col_title:
@@ -1027,7 +1348,6 @@ if is_valid_user:
                 df_chart = df_yr_scope.copy()
                 if tgl_awal and tgl_akhir and not valid_dates.empty:
                     cond_dt = (df_chart["Parsed_Date"] >= tgl_awal) & (df_chart["Parsed_Date"] <= tgl_akhir)
-                    # Tetap sertakan baris di tahun terpilih jika kolom Tanggal kosong tapi Bulan punya tahun tersebut
                     cond_no_dt = df_chart["Parsed_Date"].isna() & (pilih_tahun != "Semua Tahun")
                     df_chart = df_chart[cond_dt | cond_no_dt]
 
@@ -1050,7 +1370,6 @@ if is_valid_user:
                 m2.metric("Total Nilai Damage", format_rupiah(tot_hrg_all))
                 m3.metric("Status Reason", f"{len(df_chart) - belum_isi_cnt}/{len(df_chart)} Selesai")
 
-                # Tombol Export CSV untuk Excel
                 df_export = df_chart.drop(columns=["Parsed_Date", "Year_Str", "Box_Num", "Harga_Num"], errors="ignore")
                 csv_bytes = df_export.to_csv(index=False).encode("utf-8-sig")
                 st.download_button(
@@ -1074,7 +1393,6 @@ if is_valid_user:
 
                 st.markdown("---")
 
-                # Top 5 SKU Penyumbang Kerugian Terbesar
                 if "MID" in df_chart.columns and tot_hrg_all > 0:
                     st.markdown("**🔥 Top 5 Barang (SKU) Penyumbang Nilai Damage Terbesar**")
                     grp_cols = ["MID", "Desc"] if "Desc" in df_chart.columns else ["MID"]
@@ -1088,7 +1406,6 @@ if is_valid_user:
                     show_sku_cols = grp_cols + ["Total Box", "Nilai Rupiah", "Kontribusi (%)"]
                     st.dataframe(top_sku[show_sku_cols], hide_index=True, use_container_width=True)
 
-                # TABEL REKAP TOTAL VALUE BULANAN & BRAND TERTINGGI (URUT KALENDER + TOTAL TAHUN)
                 if "Bulan" in df_chart.columns:
                     st.markdown(f"**🏆 Rekap Total Value Bulanan & Brand Tertinggi ({pilih_tahun})**")
                     monthly_top = []
@@ -1113,7 +1430,6 @@ if is_valid_user:
                         })
 
                     if monthly_top:
-                        # Baris Grand Total di Bawah Tabel
                         overall_m_str, overall_b_str = "-", "-"
                         if "Brand" in df_chart.columns:
                             all_b = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")].groupby("Brand", as_index=False).agg(Box=("Box_Num", "sum"), Harga=("Harga_Num", "sum"))
@@ -1133,9 +1449,7 @@ if is_valid_user:
 
                 st.markdown("---")
 
-                # =================================================================
                 # 1. GRAFIK 3D DAMAGE PER REASON (TANPA "BELUM DIISI")
-                # =================================================================
                 st.markdown("**1. Grafik 3D Damage per Reason (Total Box — Hanya yang Sudah Terisi)**")
                 if "Reason" in df_chart.columns:
                     df_chart["Reason_Clean"] = df_chart["Reason"].fillna("").astype(str).str.strip()
@@ -1175,9 +1489,7 @@ if is_valid_user:
                         if belum_isi_cnt > 0:
                             st.caption(f"ℹ️ *{belum_isi_cnt:,} baris yang belum diisi Reason disembunyikan otomatis agar perbandingan 5 sumber kerusakan terlihat proporsional.*".replace(",", "."))
 
-                # =================================================================
                 # 2. GRAFIK 3D PIE DAMAGE PER BRAND (TOP 10 TERMAHAL + OTHERS)
-                # =================================================================
                 st.markdown("**2. Grafik 3D Pie Damage per Brand (Top 10 Termahal & Others)**")
                 if "Brand" in df_chart.columns:
                     df_brand = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")]
@@ -1227,9 +1539,7 @@ if is_valid_user:
 
                         render_3d_pie_chart(pie_slices)
 
-                # =================================================================
                 # 3. GRAFIK 3D DAMAGE PER ZONA (DENGAN ANGKA HEADER DATA)
-                # =================================================================
                 c_ztitle, c_zsort = st.columns([3, 1.3])
                 with c_ztitle:
                     st.markdown("**3. Grafik 3D Damage per Zona (Total Box)**")
@@ -1581,58 +1891,85 @@ if is_valid_user:
                 st.info("ℹ️ Mode Lihat Grafik 3D (Input Reason khusus NIK Pengawas/Leader berawalan angka 9).")
                 render_grafik_damage(df_damage)
 
-    # =========================================================================
-    # MODE 1 & 2: CHATBOT
-    # =========================================================================
+    # =====================================================================
+    # MODE 1 & 2: CHATBOT (RIWAYAT TERPISAH AGAR TIDAK SALING MENGGANGGU)
+    # =====================================================================
     else:
-        if "messages" not in st.session_state:
-            st.session_state.messages = []
-            welcome_text = (
-                "👋 **Selamat Datang di DC Marunda AI!**\n\n"
-                "Silakan pilih menu layanan di atas:\n"
-                "- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, KPI, T-Code, Analisa Damage (Total Value Bulanan & Brand tertinggi), atau **Cek Insentif Pribadi** *(Wajib login pakai NIK sendiri & sebutkan Kata Kunci pribadi Anda)*.\n"
-                "- **💬 Obrolan di Luar Operasional**: Curhat, tanya rumus Excel, atau obrolan santai.\n"
-                "- **⚠️ Laporan Warehouse Damage**: Kartu Tap 5 Warna ramah HP (khusus NIK kepala 9), Auto-Rekap WA & Grafik Analisa 3D."
-            )
-            st.session_state.messages.append({"role": "assistant", "content": welcome_text})
+        is_ops_mode = (mode_pilihan == "📦 Tanya Operasional")
+        state_key = "messages_ops" if is_ops_mode else "messages_umum"
 
-        for message in st.session_state.messages:
+        if state_key not in st.session_state:
+            if is_ops_mode:
+                welcome_msg = (
+                    "👋 **Mode Tanya Operasional DC Marunda**\n\n"
+                    "Silakan tanyakan data apa pun dari tabel operasional (**MID, Identitas & Jadwal, KPI, Pencapaian, T-Code SAP Fiori, Analisa Damage**, maupun tabel baru). "
+                    "Untuk **Cek Insentif**, sebutkan **Kata Kunci** pribadi Anda."
+                )
+            else:
+                welcome_msg = (
+                    "💬 **Mode Asisten AI Umum (Di Luar Operasional)**\n\n"
+                    "Silakan tanyakan rumus Excel/Spreadsheet, pengetahuan umum, hitungan, ide tulisan, atau diskusi santai sehari-hari."
+                )
+            st.session_state[state_key] = [{"role": "assistant", "content": welcome_msg}]
+
+        col_info_chat, col_reset_chat = st.columns([4.5, 1.2])
+        with col_info_chat:
+            st.caption("🔒 Terhubung ke seluruh tabel operasional Google Sheet" if is_ops_mode else "🌐 Dijawab oleh AI Pengetahuan Umum")
+        with col_reset_chat:
+            if st.button("🗑️ Bersihkan", key=f"clr_{state_key}", use_container_width=True):
+                del st.session_state[state_key]
+                st.rerun()
+
+        for message in st.session_state[state_key]:
             with st.chat_message(message["role"]):
                 st.markdown(message["content"])
 
-        placeholder_txt = "Tanya MID, jadwal, analisa damage, atau ketik Kata Kunci insentif..." if mode_pilihan == "📦 Tanya Operasional" else "Ketik pertanyaan santai, lagu, rumus Excel..."
+        placeholder_txt = (
+            "Tanya MID, jadwal, pencapaian, langkah SAP Fiori, atau Kata Kunci insentif..."
+            if is_ops_mode
+            else "Tanya pengetahuan umum, rumus Excel, hitungan, atau diskusi..."
+        )
         user_query = st.chat_input(f"Halo {user_nama}, {placeholder_txt}")
 
         if user_query:
             if not ACTIVE_KEYS:
                 st.error("Gagal membaca GROQ_API_KEY di Secrets Streamlit!")
             else:
-                st.session_state.messages.append({"role": "user", "content": user_query})
+                # Ambil pertanyaan user sebelumnya (khusus untuk membantu pertanyaan lanjutan operasional)
+                prev_user_q = ""
+                for past_m in reversed(st.session_state[state_key]):
+                    if past_m["role"] == "user":
+                        prev_user_q = past_m["content"]
+                        break
+
+                st.session_state[state_key].append({"role": "user", "content": user_query})
                 with st.chat_message("user"):
                     st.markdown(user_query)
 
-                if mode_pilihan == "📦 Tanya Operasional":
-                    context_data = get_context_by_category(SHEET_ID, user_query, user_nik)
+                if is_ops_mode:
+                    context_data = get_operational_context_universal(
+                        SHEET_ID, user_query, user_nik, prev_user_query=prev_user_q
+                    )
                     system_prompt = (
-                        "Kamu adalah DC Marunda AI, asisten analisis & operasional resmi DC Marunda.\n"
-                        + "Pengguna yang sedang login saat ini: " + str(user_nama) + " (NIK: " + str(user_nik) + ").\n\n"
-                        + "ATURAN KETAT (MODE OPERASIONAL & KEAMANAN):\n"
-                        + "1. KEAMANAN INSENTIF & PRIVASI NIK: Ikuti hasil verifikasi di [DATA TABEL OPERASIONAL DC MARUNDA]. Jika status TERKUNCI, tolak menampilkan insentif dan minta pengguna menyebutkan Kata Kunci pribadinya terlebih dahulu. Jika pengguna menanyakan insentif atau kata kunci milik NIK/orang lain, TOLAK dengan tegas!\n"
-                        + "2. SATUAN DAMAGE ADALAH TOTAL BOX: Saat menjawab pertanyaan seputar warehouse damage, gunakan angka kolom 'Total Box' dan sampaikan Total Value Bulanan serta Brand tertinggi jika ditanya.\n"
-                        + "3. JAWAB HANYA DARI DATA TERLAMPIR: Gunakan HANYA data dari [DATA TABEL OPERASIONAL DC MARUNDA]. Jangan mengarang jawaban.\n"
-                        + "4. DILARANG MEMBUAT GAMBAR/LINK PALSU: Jangan pernah menulis sintaks gambar ![...](...) atau link URL eksternal. Arahkan ke tab 'Grafik & Analisa Eksekutif' untuk melihat grafik 3D.\n"
-                        + "5. FORMAT TABEL RAPI: Gunakan tabel Markdown (`| Kolom | Kolom |`) atau poin-poin bersih, jangan dipisah koma.\n"
-                        + "6. TANPA SAPAAN BERULANG: Langsung jawab inti pertanyaan tanpa mengucapkan 'Salam kenal' atau 'Halo'.\n\n"
-                        + "[DATA TABEL OPERASIONAL DC MARUNDA]:\n" + str(context_data)
+                        "Kamu adalah DC Marunda AI, asisten data operasional resmi DC Marunda.\n"
+                        f"Pengguna login: {user_nama} (NIK: {user_nik}).\n\n"
+                        "ATURAN WAJIB MODE OPERASIONAL:\n"
+                        "1. SUMBER DATA TUNGGAL: Jawab HANYA berdasarkan fakta dan angka yang tertera di [DATA DATABASE OPERASIONAL DC MARUNDA] di bawah. Jangan mengarang angka atau informasi di luar tabel.\n"
+                        "2. BACA SEMUA TABEL TERLAMPIR DENGAN TELITI: Perhatikan nama kolom dan isi baris di setiap tab yang dilampirkan (MID, IDENTITAS, KPI, PENCAPAIAN, T-CODE, Warehouse Damage, maupun tab tambahan). Jika ada perbedaan tipis ejaan di kolom sheet (misal 'Shefl Life' atau 'Adjusment'), tetap pahami dan sajikan dengan benar.\n"
+                        "3. KEAMANAN INSENTIF: Patuhi status verifikasi insentif. Jika status TERKUNCI, minta pengguna menyebutkan Kata Kunci pribadinya. Tolak tegas permintaan mengecek NIK/kata kunci orang lain.\n"
+                        "4. SATUAN WAREHOUSE DAMAGE: Gunakan kolom 'Total Box' untuk kuantitas box kerusakan, bukan kolom Qty eceran.\n"
+                        "5. FORMAT JAWABAN BERSIH: Sajikan dengan tabel Markdown rapi atau poin-poin yang jelas dan langsung ke inti tanpa mengulang sapaan pembuka dan tanpa membuat link gambar palsu.\n\n"
+                        f"[DATA DATABASE OPERASIONAL DC MARUNDA]:\n{context_data}"
                     )
                 else:
                     system_prompt = (
-                        "Kamu adalah teman ngobrol AI Indonesia yang cerdas, luwes, humoris, dan nyambung.\n"
-                        + "Lawan bicaramu: " + str(user_nama) + ".\n"
-                        + "ATURAN WAJIB:\n"
-                        + "1. PAHAM BAHASA GAUL & TANYA INDONESIA: Kata 'tahu?' atau 'tau?' di akhir kalimat adalah kata tanya ('apakah kamu tahu'), BUKAN makanan tahu.\n"
-                        + "2. JANGAN MENGARANG FAKTA/LIRIK: Jelaskan fakta atau lagu Indonesia secara akurat dan santai. Jangan membuat link gambar palsu.\n"
-                        + "3. JAWAB RINGKAS & ENAK DIBACA: Langsung ke inti obrolan tanpa mengulang 'Halo' atau 'Salam kenal'."
+                        "Kamu adalah asisten AI pengetahuan umum yang cerdas, akurat, objektif, dan natural berbahasa Indonesia.\n"
+                        f"Nama pengguna: {user_nama}.\n\n"
+                        "PEDOMAN MENJAWAB:\n"
+                        "1. Jawab pertanyaan umum (rumus Excel/Google Sheets, matematika, pengetahuan umum, teknologi, penulisan, maupun obrolan santai) dengan jelas, masuk akal, dan tepat sasaran.\n"
+                        "2. DILARANG MENGARANG BEBAS (ANTI-HALUSINASI): Jika pengguna menanyakan detail sangat spesifik yang kamu tidak yakin 100% hafal (seperti lirik lagu lengkap kata demi kata, nomor regulasi spesifik, atau fakta langka), sampaikan bagian informasi umum yang kamu yakini benar, lalu katakan secara jujur bagian yang kamu kurang yakin daripada mengarang fakta/lirik palsu.\n"
+                        "3. Pahami gaya bahasa Indonesia sehari-hari secara wajar (jangan mengartikan kata tanya atau ungkapan secara harfiah/kaku).\n"
+                        "4. Langsung jawab dengan ramah dan rapi tanpa mengulang sapaan pembuka terus-menerus dan jangan pernah membuat link gambar palsu."
                     )
 
                 with st.spinner("Memproses..."):
@@ -1640,36 +1977,42 @@ if is_valid_user:
                     last_err = "Gagal memproses pesan."
 
                     messages_payload = [{"role": "system", "content": system_prompt}]
-                    for msg in st.session_state.messages[-6:]:
+                    # Kirim maksimal 4 pesan terakhir pada mode yang sama agar tetap nyambung tanpa meracuni konteks
+                    for msg in st.session_state[state_key][-4:]:
                         messages_payload.append({"role": msg["role"], "content": msg["content"]})
 
-                    PREFERRED_MODELS = [
+                    # Hanya gunakan daftar model pintar & teruji Bahasa Indonesia (TANPA fallback liar ke model asing/kecil)
+                    APPROVED_MODELS = [
                         "llama-3.3-70b-versatile",
+                        "openai/gpt-oss-120b",
+                        "meta-llama/llama-4-maverick-17b-128e-instruct",
                         "meta-llama/llama-4-scout-17b-16e-instruct",
+                        "openai/gpt-oss-20b",
                         "qwen/qwen3-32b",
-                        "gemma2-9b-it",
-                        "llama-3.1-8b-instant"
+                        "llama-3.1-8b-instant",
                     ]
 
                     for api_key in ACTIVE_KEYS:
                         try:
                             client = Groq(api_key=api_key)
-                            all_models = [m.id for m in client.models.list().data]
-                            target_models = [m for m in PREFERRED_MODELS if m in all_models]
-                            for m in all_models:
-                                if m not in target_models and "guard" not in m.lower() and "whisper" not in m.lower():
-                                    target_models.append(m)
+                            avail_set = {m.id for m in client.models.list().data}
+                            target_models = [m for m in APPROVED_MODELS if m in avail_set]
+                            if not target_models:
+                                target_models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
 
                             for model_name in target_models:
                                 try:
+                                    is_reasoning_mdl = any(k in model_name.lower() for k in ["qwen", "gpt-oss", "deepseek"])
                                     completion = client.chat.completions.create(
                                         model=model_name,
                                         messages=messages_payload,
-                                        temperature=0.1 if mode_pilihan == "📦 Tanya Operasional" else 0.3,
-                                        max_tokens=500
+                                        temperature=0.05 if is_ops_mode else 0.2,
+                                        max_tokens=1600 if is_reasoning_mdl else 900
                                     )
-                                    bot_reply = completion.choices[0].message.content
-                                    if bot_reply:
+                                    raw_ans = completion.choices[0].message.content
+                                    cleaned_ans = clean_llm_output(raw_ans)
+                                    if cleaned_ans:
+                                        bot_reply = cleaned_ans
                                         break
                                 except Exception as m_err:
                                     last_err = str(m_err)
@@ -1683,10 +2026,11 @@ if is_valid_user:
                     if bot_reply:
                         with st.chat_message("assistant"):
                             st.markdown(bot_reply)
-                        st.session_state.messages.append({"role": "assistant", "content": bot_reply})
+                        st.session_state[state_key].append({"role": "assistant", "content": bot_reply})
                         log_chat_to_sheet(user_nik, user_nama, f"[{mode_pilihan}] {user_query}", bot_reply)
                     else:
                         st.error(f"Gagal memproses pesan: {last_err}")
 
 else:
+    st.info("🔒 Silakan masukkan NIK resmi Anda pada menu sidebar di sebelah kiri untuk membuka layanan DC Marunda AI.")
     st.chat_input("🔒 Akses Dikunci: Masukkan NIK resmi Anda di sidebar terlebih dahulu...", disabled=True)
