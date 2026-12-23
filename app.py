@@ -169,14 +169,14 @@ def get_logo_base64(path="logo.png"):
 
 # 4. Ambil Secrets dari Streamlit
 raw_keys = [
-    st.secrets.get("GROQ_API_KEY", ""),
-    st.secrets.get("GROQ_API_KEY_1", ""),
-    st.secrets.get("GROQ_API_KEY_2", ""),
-    st.secrets.get("GROQ_API_KEY_3", ""),
+    str(st.secrets.get("GROQ_API_KEY", "")).strip(),
+    str(st.secrets.get("GROQ_API_KEY_1", "")).strip(),
+    str(st.secrets.get("GROQ_API_KEY_2", "")).strip(),
+    str(st.secrets.get("GROQ_API_KEY_3", "")).strip(),
 ]
 ACTIVE_KEYS = list(dict.fromkeys([k for k in raw_keys if k]))
-LOG_WEBHOOK_URL = st.secrets.get("LOG_WEBHOOK_URL", "")
-HF_TOKEN = st.secrets.get("HF_TOKEN", "")
+LOG_WEBHOOK_URL = str(st.secrets.get("LOG_WEBHOOK_URL", "")).strip()
+HF_TOKEN = str(st.secrets.get("HF_TOKEN", "")).strip()
 GEMINI_API_KEY = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
 
 # 5. ID Google Sheet Operasional DC Marunda
@@ -205,7 +205,81 @@ def clean_llm_output(raw_text):
     return cleaned.strip()
 
 # =========================================================================
-# ENGINE MULTIMODAL V5.5: SMART SEARCH PLANNER, VISION MULTI-TIER, & GEMINI
+# ENGINE GOOGLE GEMINI AUTO-DISCOVERY (ANTI-404 & ANTI-400)
+# =========================================================================
+@st.cache_data(ttl=600, show_spinner=False)
+def discover_gemini_models(api_key):
+    """Mendeteksi otomatis daftar model Gemini yang aktif pada API Key pengguna."""
+    if not api_key:
+        return []
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+    resp = requests.get(url, timeout=10)
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    data = resp.json()
+
+    skip_tags = [
+        "embedding", "aqa", "imagen", "veo", "tts", "audio",
+        "live", "robotics", "computer-use", "image-generation", "-image"
+    ]
+    available = []
+    for m in data.get("models", []):
+        m_name = str(m.get("name", ""))  # format: models/gemini-...
+        methods = m.get("supportedGenerationMethods", [])
+        if "generateContent" in methods and "gemini" in m_name.lower():
+            if not any(sk in m_name.lower() for sk in skip_tags):
+                available.append(m_name)
+
+    preferred_order = [
+        "models/gemini-2.5-flash",
+        "models/gemini-2.5-flash-lite",
+        "models/gemini-3-flash-preview",
+        "models/gemini-flash-latest",
+        "models/gemini-2.0-flash",
+        "models/gemini-2.0-flash-lite",
+        "models/gemini-2.5-pro",
+    ]
+    ordered = [p for p in preferred_order if p in available]
+    for av in available:
+        if av not in ordered:
+            ordered.append(av)
+    return ordered
+
+def get_safe_gemini_models(api_key):
+    try:
+        discovered = discover_gemini_models(api_key)
+        if discovered:
+            return discovered
+    except Exception:
+        pass
+    return [
+        "models/gemini-2.5-flash",
+        "models/gemini-2.5-flash-lite",
+        "models/gemini-flash-latest",
+        "models/gemini-2.0-flash",
+    ]
+
+def build_gemini_contents(history_msgs, current_user_query):
+    """Menyusun riwayat percakapan selang-seling (wajib diawali 'user' agar tidak Error 400)."""
+    cleaned = []
+    for m in history_msgs[-6:]:
+        r_g = "user" if m.get("role") == "user" else "model"
+        t_g = str(m.get("content", "")).strip()
+        if not t_g:
+            continue
+        if not cleaned and r_g == "model":
+            continue
+        if cleaned and cleaned[-1]["role"] == r_g:
+            cleaned[-1]["parts"][0]["text"] += "\n" + t_g
+        else:
+            cleaned.append({"role": r_g, "parts": [{"text": t_g}]})
+
+    if not cleaned or cleaned[-1]["role"] != "user":
+        cleaned.append({"role": "user", "parts": [{"text": str(current_user_query)}]})
+    return cleaned
+
+# =========================================================================
+# ENGINE PENCARIAN WEB PINTAR, VISION AI, & IMAGE GENERATOR
 # =========================================================================
 SEARCH_FILLER_WORDS = {
     "saya", "aku", "gue", "gua", "kamu", "anda", "mau", "ingin", "pengen",
@@ -215,7 +289,7 @@ SEARCH_FILLER_WORDS = {
     "bro", "min", "tolong", "coba", "kasih", "tau", "tahu", "jelaskan",
     "ceritakan", "cari", "carikan", "info", "informasi", "gimana", "bagaimana",
     "kenapa", "mengapa", "dimana", "kemana", "kapan", "berapa", "itu", "ini",
-    "adalah", "aja", "saja", "paling", "banget", "bgt", "dong"
+    "adalah", "aja", "saja", "paling", "banget", "bgt"
 }
 
 TYPO_FIX_MAP = {
@@ -239,7 +313,6 @@ def should_run_web_search(query_str):
     }
     if q in casual_only:
         return False
-    # Jangan cari berita jika murni minta rumus Excel atau matematika sederhana
     if any(k in q for k in ["vlookup", "xlookup", "sumifs", "countif", "rumus excel", "pivot table"]):
         return False
     return True
@@ -261,7 +334,6 @@ def deterministic_query_cleaner(query_str):
     return entity_guess, news_guess, cleaned
 
 def build_smart_search_plan(query_str, active_keys):
-    """Mengubah kalimat obrolan panjang/typo menjadi kata kunci pencarian tajam."""
     det_entity, det_news, det_tokens = deterministic_query_cleaner(query_str)
     plan = {
         "entity": det_entity,
@@ -272,14 +344,14 @@ def build_smart_search_plan(query_str, active_keys):
 
     planner_prompt = (
         "Kamu adalah perancang kata kunci pencarian internet Indonesia (tahun sekarang: 2026). "
-        "Perbaiki typo dari kalimat pengguna (misal 'boming' -> 'terbaru populer') dan buang kata basa-basi ('saya mau tanya soal...'). "
-        "Kembalikan HANYA JSON satu baris dengan format persis:\n"
-        '{"entity": "nama tokoh/topik utama saja maks 3 kata untuk judul Wikipedia", '
+        "Perbaiki typo dari kalimat pengguna dan buang kata basa-basi. "
+        "Kembalikan HANYA JSON satu baris:\n"
+        '{"entity": "nama tokoh/topik utama saja maks 3 kata", '
         '"news_query": "kata kunci berita 2-4 kata paling relevan", '
         '"web_query": "kata kunci pencarian spesifik 3-5 kata"}'
     )
 
-    fast_models = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "openai/gpt-oss-20b"]
+    fast_models = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
     for api_key in active_keys:
         try:
             client = Groq(api_key=api_key)
@@ -292,21 +364,18 @@ def build_smart_search_plan(query_str, active_keys):
                             {"role": "user", "content": str(query_str)}
                         ],
                         temperature=0.0,
-                        max_tokens=220
+                        max_tokens=200
                     )
                     raw = clean_llm_output(comp.choices[0].message.content)
                     m_json = re.search(r'\{.*\}', raw, re.DOTALL)
                     if m_json:
                         parsed = json.loads(m_json.group(0))
-                        ent = str(parsed.get("entity", "")).strip()
-                        nq = str(parsed.get("news_query", "")).strip()
-                        wq = str(parsed.get("web_query", "")).strip()
-                        if ent:
-                            plan["entity"] = ent
-                        if nq:
-                            plan["news_query"] = nq
-                        if wq:
-                            plan["web_query"] = wq
+                        if str(parsed.get("entity", "")).strip():
+                            plan["entity"] = str(parsed["entity"]).strip()
+                        if str(parsed.get("news_query", "")).strip():
+                            plan["news_query"] = str(parsed["news_query"]).strip()
+                        if str(parsed.get("web_query", "")).strip():
+                            plan["web_query"] = str(parsed["web_query"]).strip()
                         return plan
                 except Exception:
                     continue
@@ -315,9 +384,8 @@ def build_smart_search_plan(query_str, active_keys):
     return plan
 
 def search_wikipedia_full(entity_query, fallback_query, focus_tokens):
-    """Mengambil ringkasan + bagian isi/diskografi/detail relevan dari Wikipedia ID/EN."""
     results = []
-    headers = {"User-Agent": "DCMarundaAI/5.5 (Smart Assistant; Jakarta)"}
+    headers = {"User-Agent": "DCMarundaAI/5.6 (Smart Assistant; Jakarta)"}
     queries_to_try = list(dict.fromkeys([q for q in [entity_query, fallback_query] if q and len(q.strip()) >= 2]))
 
     for lang in ["id", "en"]:
@@ -341,7 +409,6 @@ def search_wikipedia_full(entity_query, fallback_query, focus_tokens):
                     title = hit.get("title", "")
                     if not title:
                         continue
-                    # Ambil teks artikel penuh (tanpa exintro=1 agar bagian lagu/karier/pasal ikut terbaca)
                     ex_resp = requests.get(
                         api_url,
                         params={"action": "query", "prop": "extracts", "explaintext": 1, "titles": title, "format": "json"},
@@ -359,8 +426,7 @@ def search_wikipedia_full(entity_query, fallback_query, focus_tokens):
                             rest_lines = [ln.strip() for ln in full_txt[1300:].split("\n") if len(ln.strip()) > 15]
                             expand_kw = set(focus_tokens) | {"2024", "2025", "2026", "lagu", "singel", "album", "karya", "diskografi", "undang", "pasal", "terbaru"}
                             for ln in rest_lines:
-                                ln_low = ln.lower()
-                                if any(k in ln_low for k in expand_kw):
+                                if any(k in ln.lower() for k in expand_kw):
                                     extra_lines.append(ln)
                                 if sum(len(x) for x in extra_lines) > 1700:
                                     break
@@ -415,7 +481,6 @@ def search_google_news_id(queries_list, max_items=6):
     return results
 
 def search_bing_news_id(queries_list, max_items=5):
-    """Mengambil berita dari Bing News RSS yang memiliki kutipan isi berita lebih lengkap."""
     results = []
     seen = set()
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -462,18 +527,15 @@ def gather_live_internet_context(query_str, active_keys):
     search_queries = list(dict.fromkeys([q for q in [news_q, web_q, ent_q] if q]))
 
     collected = []
-    # 1. Wikipedia Lengkap (Profil + Diskografi/Isi Terkait)
     collected.extend(search_wikipedia_full(ent_q, news_q, tokens))
-    # 2. Bing News RSS (Kutipan paragraf berita aktual)
     collected.extend(search_bing_news_id(search_queries, max_items=5))
-    # 3. Google News Indonesia RSS (Headline terkini 2025/2026)
     collected.extend(search_google_news_id(search_queries, max_items=6))
 
     if not collected:
         return "", []
 
     text_blocks = [
-        f"\n--- FAKTA INTERNET LIVE HARI INI (Kata Kunci Pencarian: '{news_q}' / '{ent_q}') ---"
+        f"\n--- FAKTA INTERNET LIVE HARI INI (Kata Kunci: '{news_q}' / '{ent_q}') ---"
     ]
     unique_sources = []
     seen_titles = set()
@@ -490,74 +552,121 @@ def gather_live_internet_context(query_str, active_keys):
 
     return "\n".join(text_blocks[:13]), unique_sources[:10]
 
-def ask_gemini_general_with_google_search(user_query, history_msgs, user_nama, use_web=True):
-    """Jalur Otomatis Google Gemini + Google Search Grounding (aktif jika GEMINI_API_KEY diisi di Secrets)."""
+def ask_gemini_general(user_query, history_msgs, user_nama, active_groq_keys, use_web=True):
+    """Menjawab pertanyaan umum via Google Gemini (Auto-Model + Google Search Grounding + Smart Web Fallback)."""
     if not GEMINI_API_KEY:
-        return None, [], "GEMINI_API_KEY tidak diset"
+        return None, [], "GEMINI_API_KEY belum diset"
 
     wib_today = datetime.now(timezone(timedelta(hours=7))).strftime("%d %B %Y")
-    sys_instruction = (
-        f"Kamu adalah asisten AI modern berbahasa Indonesia (berbicara dengan {user_nama}). "
-        f"Tanggal hari ini: {wib_today}. Jawab pertanyaan secara akurat, faktual, natural, dan langsung ke inti. "
-        "Gunakan fakta terbaru dan jangan mengarang judul lagu, pasal UU, atau biodata palsu."
-    )
-
-    contents = []
-    for m in history_msgs[-4:]:
-        role_g = "user" if m["role"] == "user" else "model"
-        txt_g = str(m.get("content", "")).strip()
-        if txt_g:
-            contents.append({"role": role_g, "parts": [{"text": txt_g}]})
-    if not contents or contents[-1]["role"] != "user":
-        contents.append({"role": "user", "parts": [{"text": user_query}]})
-
-    models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    gemini_models = get_safe_gemini_models(GEMINI_API_KEY)
+    contents = build_gemini_contents(history_msgs, user_query)
     last_err = ""
 
-    for g_model in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{g_model}:generateContent?key={GEMINI_API_KEY}"
-        tool_variants = [[{"google_search": {}}], None] if use_web else [None]
-        for t_cfg in tool_variants:
-            payload = {
-                "system_instruction": {"parts": [{"text": sys_instruction}]},
-                "contents": contents,
-                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1300}
-            }
-            if t_cfg:
-                payload["tools"] = t_cfg
-            try:
-                resp = requests.post(url, json=payload, timeout=22)
-                if resp.status_code != 200:
-                    last_err = f"Gemini HTTP {resp.status_code}"
-                    continue
-                data = resp.json()
-                cands = data.get("candidates", [])
-                if not cands:
-                    continue
-                parts = cands[0].get("content", {}).get("parts", [])
-                ans_text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
-                if not ans_text:
-                    continue
+    base_sys = (
+        f"Kamu adalah asisten AI modern berbahasa Indonesia (berbicara dengan {user_nama}). "
+        f"Tanggal hari ini: {wib_today}. Jawab pertanyaan secara akurat, faktual, natural, dan langsung ke inti tanpa mengulang sapaan pembuka terus-menerus. "
+        "Jangan mengarang judul lagu, pasal peraturan, atau biodata palsu."
+    )
 
-                g_sources = []
-                g_meta = cands[0].get("groundingMetadata", {})
-                for chunk in g_meta.get("groundingChunks", []):
-                    web_info = chunk.get("web", {})
-                    if web_info.get("title") or web_info.get("uri"):
-                        g_sources.append({
-                            "source": "Google Search",
-                            "title": web_info.get("title", "Referensi Google"),
-                            "url": web_info.get("uri", "")
-                        })
-                return ans_text, g_sources, None
+    # Tahap 1: Coba Gemini dengan Google Search Grounding Resmi (jika use_web=True)
+    if use_web:
+        for g_mdl in gemini_models[:3]:
+            url = f"https://generativelanguage.googleapis.com/v1beta/{g_mdl}:generateContent?key={GEMINI_API_KEY}"
+            payload = {
+                "systemInstruction": {"parts": [{"text": base_sys}]},
+                "contents": contents,
+                "tools": [{"googleSearch": {}}],
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1400}
+            }
+            try:
+                resp = requests.post(url, json=payload, timeout=24)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    cands = data.get("candidates", [])
+                    if cands:
+                        parts = cands[0].get("content", {}).get("parts", [])
+                        ans_text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                        if ans_text:
+                            g_sources = []
+                            g_meta = cands[0].get("groundingMetadata", {})
+                            for chunk in g_meta.get("groundingChunks", []):
+                                web_info = chunk.get("web", {})
+                                if web_info.get("title") or web_info.get("uri"):
+                                    g_sources.append({
+                                        "source": "Google Search",
+                                        "title": web_info.get("title", "Referensi Google"),
+                                        "url": web_info.get("uri", "")
+                                    })
+                            return clean_llm_output(ans_text), g_sources, None
+                else:
+                    last_err = f"{g_mdl} Search HTTP {resp.status_code}"
             except Exception as e:
                 last_err = str(e)
-                continue
+
+    # Tahap 2: Jika tool googleSearch dibatasi kuota gratis, suplai Gemini dengan Smart Web Search Python
+    py_web_txt, py_sources = ("", [])
+    if use_web:
+        py_web_txt, py_sources = gather_live_internet_context(user_query, active_groq_keys)
+
+    sys_with_web = base_sys
+    if py_web_txt:
+        sys_with_web += (
+            "\n\nGunakan referensi berita dan Wikipedia terbaru di bawah ini sebagai sumber fakta utama:\n"
+            + py_web_txt
+        )
+
+    for g_mdl in gemini_models[:4]:
+        url = f"https://generativelanguage.googleapis.com/v1beta/{g_mdl}:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "systemInstruction": {"parts": [{"text": sys_with_web}]},
+            "contents": contents,
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1400}
+        }
+        try:
+            resp = requests.post(url, json=payload, timeout=22)
+            if resp.status_code == 200:
+                data = resp.json()
+                cands = data.get("candidates", [])
+                if cands:
+                    parts = cands[0].get("content", {}).get("parts", [])
+                    ans_text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                    if ans_text:
+                        return clean_llm_output(ans_text), py_sources, None
+            else:
+                last_err = f"{g_mdl} HTTP {resp.status_code}: {resp.text[:120]}"
+        except Exception as e:
+            last_err = str(e)
 
     return None, [], last_err
 
+def ask_gemini_operational_backup(system_prompt_ops, history_msgs, user_query):
+    """Cadangan otomatis untuk Mode Operasional jika seluruh kunci Groq sedang kena limit."""
+    if not GEMINI_API_KEY:
+        return None
+    gemini_models = get_safe_gemini_models(GEMINI_API_KEY)
+    contents = build_gemini_contents(history_msgs, user_query)
+    for g_mdl in gemini_models[:3]:
+        url = f"https://generativelanguage.googleapis.com/v1beta/{g_mdl}:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "systemInstruction": {"parts": [{"text": system_prompt_ops}]},
+            "contents": contents,
+            "generationConfig": {"temperature": 0.05, "maxOutputTokens": 1400}
+        }
+        try:
+            resp = requests.post(url, json=payload, timeout=22)
+            if resp.status_code == 200:
+                cands = resp.json().get("candidates", [])
+                if cands:
+                    parts = cands[0].get("content", {}).get("parts", [])
+                    ans = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                    if ans:
+                        return clean_llm_output(ans)
+        except Exception:
+            continue
+    return None
+
 def prepare_image_for_vision(raw_bytes):
-    """Kompres foto ke JPEG ringkas (<250KB) agar cepat diterima semua server Vision AI."""
+    """Kompres foto ke JPEG tajam (maks 1280px) agar wajah orang di foto grup tetap jelas dihitung."""
     if not raw_bytes:
         return None, None
     if HAS_PIL:
@@ -571,9 +680,9 @@ def prepare_image_for_vision(raw_bytes):
                 img = bg
             elif img.mode != "RGB":
                 img = img.convert("RGB")
-            img.thumbnail((960, 960))
+            img.thumbnail((1280, 1280))
             buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=80)
+            img.save(buf, format="JPEG", quality=85)
             jpeg_bytes = buf.getvalue()
             return jpeg_bytes, base64.b64encode(jpeg_bytes).decode("utf-8")
         except Exception:
@@ -581,62 +690,56 @@ def prepare_image_for_vision(raw_bytes):
     return raw_bytes, base64.b64encode(raw_bytes).decode("utf-8")
 
 def analyze_image_multimodal(prompt_text, img_b64, user_nama, active_keys):
-    """3 Lapis Mesin Pembaca Gambar Gratis: Gemini Free (jika ada) -> Groq Vision -> Pollinations OpenAI Vision."""
+    """Pembaca Gambar Utama via Google Gemini Auto-Model Vision + Cadangan Groq Vision."""
     user_q = prompt_text.strip() if prompt_text.strip() else "Tolong jelaskan isi foto ini secara detail dan akurat."
     instruction = (
         f"Kamu adalah asisten Vision AI cerdas berbahasa Indonesia (berbicara dengan {user_nama}). "
-        "Amati foto/gambar ini dengan teliti. Jelaskan objek, suasana, jumlah orang/barang, pakaian, atau baca teks/angka/tabel yang terlihat di dalam gambar dengan jelas dan natural. "
-        "Jika ada tulisan yang terlalu buram untuk dibaca, katakan jujur.\n\n"
+        "Amati foto/gambar yang dilampirkan dengan sangat teliti. "
+        "Jika diminta menghitung jumlah orang atau barang, hitung satu per satu per baris (misal baris belakang dan baris depan) agar akurat. "
+        "Jika ada teks, tabel, label, atau kode, baca dengan presisi tanpa mengarang tulisan yang buram.\n\n"
         f"Pertanyaan pengguna: {user_q}"
     )
     errors_log = []
 
-    # LAPIS 1: Google Gemini Flash Vision (Jika GEMINI_API_KEY diset di Secrets)
+    # LAPIS 1 (UTAMA): Google Gemini Vision dengan Auto-Model Discovery
     if GEMINI_API_KEY:
-        for g_mdl in ["gemini-2.5-flash", "gemini-2.0-flash"]:
+        gemini_models = get_safe_gemini_models(GEMINI_API_KEY)
+        for g_mdl in gemini_models[:4]:
             try:
-                g_url = f"https://generativelanguage.googleapis.com/v1beta/models/{g_mdl}:generateContent?key={GEMINI_API_KEY}"
+                g_url = f"https://generativelanguage.googleapis.com/v1beta/{g_mdl}:generateContent?key={GEMINI_API_KEY}"
                 g_payload = {
                     "contents": [{
                         "role": "user",
                         "parts": [
                             {"text": instruction},
-                            {"inline_data": {"mime_type": "image/jpeg", "data": img_b64}}
+                            {"inlineData": {"mimeType": "image/jpeg", "data": img_b64}}
                         ]
                     }],
-                    "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1000}
+                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 1200}
                 }
-                g_resp = requests.post(g_url, json=g_payload, timeout=22)
+                g_resp = requests.post(g_url, json=g_payload, timeout=25)
                 if g_resp.status_code == 200:
                     cands = g_resp.json().get("candidates", [])
                     if cands:
                         parts = cands[0].get("content", {}).get("parts", [])
                         ans = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
                         if ans:
-                            return ans, None
+                            return clean_llm_output(ans), None
                 else:
-                    errors_log.append(f"Gemini({g_resp.status_code})")
+                    errors_log.append(f"{g_mdl}({g_resp.status_code})")
             except Exception as e:
-                errors_log.append(f"Gemini({e})")
+                errors_log.append(f"Gemini({str(e)[:60]})")
 
-    # LAPIS 2: Groq Multimodal Vision (Llama-4 Scout / Maverick / Vision Models)
-    groq_vision_priority = [
-        "meta-llama/llama-4-scout-17b-16e-instruct",
-        "meta-llama/llama-4-maverick-17b-128e-instruct",
-    ]
+    # LAPIS 2 (CADANGAN): Groq Vision (Hanya panggil model vision yang benar-benar terdaftar di akun)
     for api_key in active_keys:
         try:
             client = Groq(api_key=api_key)
             avail = [m.id for m in client.models.list().data]
-            avail_set = set(avail)
-            targets = [m for m in groq_vision_priority if m in avail_set]
-            for m_id in avail:
-                m_low = m_id.lower()
-                if m_id not in targets and "guard" not in m_low and ("vision" in m_low or "-vl" in m_low or "pixtral" in m_low):
-                    targets.append(m_id)
-            if not targets:
-                targets = list(groq_vision_priority)
-
+            targets = [
+                m_id for m_id in avail
+                if "guard" not in m_id.lower()
+                and any(tag in m_id.lower() for tag in ["vision", "-vl", "pixtral", "llama-4"])
+            ]
             for mdl in targets:
                 try:
                     comp = client.chat.completions.create(
@@ -657,49 +760,12 @@ def analyze_image_multimodal(prompt_text, img_b64, user_nama, active_keys):
                     if ans:
                         return ans, None
                 except Exception as m_err:
-                    errors_log.append(f"{mdl}: {str(m_err)[:80]}")
+                    errors_log.append(f"{mdl}({str(m_err)[:50]})")
                     continue
-        except Exception as err:
-            errors_log.append(str(err)[:80])
+        except Exception:
             continue
 
-    # LAPIS 3: Fallback Gratis Tanpa API Key via Pollinations OpenAI Vision
-    for poly_model in ["openai", "openai-large", "mistral"]:
-        try:
-            p_resp = requests.post(
-                "https://text.pollinations.ai/openai",
-                headers={"Content-Type": "application/json", "User-Agent": "DCMarundaAI/5.5"},
-                json={
-                    "model": poly_model,
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": instruction},
-                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
-                            ]
-                        }
-                    ],
-                    "temperature": 0.2
-                },
-                timeout=30
-            )
-            if p_resp.status_code == 200 and p_resp.text:
-                try:
-                    p_json = p_resp.json()
-                    p_ans = p_json.get("choices", [{}])[0].get("message", {}).get("content", "")
-                except Exception:
-                    p_ans = p_resp.text
-                p_ans = clean_llm_output(p_ans)
-                if p_ans and len(p_ans) > 5 and "<!doctype html" not in p_ans.lower():
-                    return p_ans, None
-            else:
-                errors_log.append(f"FallbackVision({p_resp.status_code})")
-        except Exception as p_err:
-            errors_log.append(f"FallbackVision({str(p_err)[:60]})")
-            continue
-
-    return None, " | ".join(errors_log[:3]) if errors_log else "Server Vision sedang penuh."
+    return None, " | ".join(errors_log[:3]) if errors_log else "Pastikan GEMINI_API_KEY sudah disimpan di menu Secrets Streamlit."
 
 def is_image_generation_intent(query_str, has_attached_image=False, force_mode=False):
     if force_mode:
@@ -710,18 +776,43 @@ def is_image_generation_intent(query_str, has_attached_image=False, force_mode=F
     pattern = (
         r'\b(buat(?:kan)?|bikin(?:in|kan)?|lukis(?:kan)?|gambar(?:in|kan)|desain(?:kan)?|ciptakan|generate)\b'
         r'.{0,25}'
-        r'\b(gambar|foto|ilustrasi|poster|lukisan|sketsa|karikatur|logo|wallpaper|animasi)\b'
+        r'\b(gambar|foto|ilustrasi|poster|lukisan|sketsa|karikatur|kartun|logo|wallpaper|animasi)\b'
     )
     return bool(re.search(pattern, q))
 
-def craft_image_prompt_with_groq(user_request, active_keys):
+def craft_image_prompt_smart(user_request, active_keys):
     en_prompt = user_request
     id_caption = f"Berikut hasil gambar AI untuk: **{user_request}**"
     sys_msg = (
         "Translate and enhance the user's Indonesian image request into a vivid, detailed English visual prompt for the FLUX image generator (max 50 words). "
         "Output ONLY the English visual prompt without quotes or explanations."
     )
-    translator_models = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct"]
+
+    # Gunakan Gemini terlebih dahulu untuk menerjemahkan prompt visual jika tersedia
+    if GEMINI_API_KEY:
+        for g_mdl in get_safe_gemini_models(GEMINI_API_KEY)[:2]:
+            try:
+                g_url = f"https://generativelanguage.googleapis.com/v1beta/{g_mdl}:generateContent?key={GEMINI_API_KEY}"
+                g_resp = requests.post(
+                    g_url,
+                    json={
+                        "systemInstruction": {"parts": [{"text": sys_msg}]},
+                        "contents": [{"role": "user", "parts": [{"text": user_request}]}],
+                        "generationConfig": {"temperature": 0.35, "maxOutputTokens": 150}
+                    },
+                    timeout=12
+                )
+                if g_resp.status_code == 200:
+                    cands = g_resp.json().get("candidates", [])
+                    if cands:
+                        parts = cands[0].get("content", {}).get("parts", [])
+                        ans = clean_llm_output(" ".join(p.get("text", "") for p in parts)).strip('"').strip("'")
+                        if ans and len(ans) > 5:
+                            return ans, id_caption
+            except Exception:
+                continue
+
+    translator_models = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
     for api_key in active_keys:
         try:
             client = Groq(api_key=api_key)
@@ -747,13 +838,13 @@ def craft_image_prompt_with_groq(user_request, active_keys):
 
 def generate_free_ai_image(en_prompt):
     seed = random.randint(1000, 999999)
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DCMarundaAI/5.5"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DCMarundaAI/5.6"}
 
     if HF_TOKEN:
         try:
             hf_resp = requests.post(
                 "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
-                headers={"Authorization": f"Bearer {HF_TOKEN.strip()}"},
+                headers={"Authorization": f"Bearer {HF_TOKEN}"},
                 json={"inputs": en_prompt},
                 timeout=35
             )
@@ -1897,7 +1988,7 @@ def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
             "pertanyaan": str(pertanyaan).strip(),
             "jawaban_ai": str(jawaban_ai).strip()
         }
-        requests.post(LOG_WEBHOOK_URL.strip(), data=payload, timeout=5)
+        requests.post(LOG_WEBHOOK_URL, data=payload, timeout=5)
     except Exception:
         pass
 
@@ -1917,6 +2008,8 @@ if user_nik:
         is_spv_role = str(user_nik).strip().startswith("9")
         role_txt = "Supervisor / Leader" if is_spv_role else "Staff Operasional"
         st.sidebar.success(f"👤 **{user_nama}**\nNIK: `{user_nik}`\nAkses: **{role_txt}**")
+        if GEMINI_API_KEY:
+            st.sidebar.caption("✨ **Google Gemini AI:** Aktif")
         if st.sidebar.button("🔄 Sinkronisasi Ulang Data Sheet", use_container_width=True):
             st.cache_data.clear()
             for k in list(st.session_state.keys()):
@@ -2554,7 +2647,7 @@ if is_valid_user:
                                 with st.spinner("Menyimpan ke Google Sheet..."):
                                     try:
                                         resp = requests.post(
-                                            LOG_WEBHOOK_URL.strip(),
+                                            LOG_WEBHOOK_URL,
                                             data={"action": "update_damage", "updates": json.dumps(updates_list)},
                                             timeout=10
                                         )
@@ -2585,7 +2678,7 @@ if is_valid_user:
                 render_grafik_damage(df_damage)
 
     # =====================================================================
-    # MODE 1 & 2: CHATBOT OPERASIONAL vs MULTIMODAL AI UMUM V5.5
+    # MODE 1 & 2: CHATBOT OPERASIONAL vs MULTIMODAL GEMINI V5.6
     # =====================================================================
     else:
         is_ops_mode = (mode_pilihan == "📦 Tanya Operasional")
@@ -2599,11 +2692,11 @@ if is_valid_user:
                     "Untuk **Cek Insentif**, sebutkan **Kata Kunci** pribadi Anda."
                 )
             else:
-                engine_lbl = "Google Gemini + Google Search Live" if GEMINI_API_KEY else "Smart Web Search 2-Tahap + Multi-Engine Vision"
+                engine_lbl = "Google Gemini + Google Search Live" if GEMINI_API_KEY else "Smart Web Search + Multimodal"
                 welcome_msg = (
                     f"💬 **Mode Asisten AI Umum Multimodal ({engine_lbl})**\n\n"
                     "- 🌐 **Internet Live**: Tanya berita terbaru, UU/regulasi, lagu populer, profil tokoh, atau rumus Excel.\n"
-                    "- 📸 **Tanya Gambar**: Klik **Lampirkan Foto / Kamera** untuk menganalisa foto orang, barang, dokumen, atau tabel.\n"
+                    "- 📸 **Tanya Gambar**: Klik **Lampirkan Foto / Kamera** untuk menghitung orang/barang, membaca dokumen, atau menganalisa gambar.\n"
                     "- 🎨 **Buat Gambar AI**: Ketik *\"Buatkan gambar ...\"* atau nyalakan saklar **Buat Gambar**."
                 )
             st.session_state[state_key] = [{"role": "assistant", "content": welcome_msg}]
@@ -2613,13 +2706,12 @@ if is_valid_user:
             if is_ops_mode:
                 st.caption("🔒 Terhubung ke seluruh tabel operasional Google Sheet")
             else:
-                st.caption("✨ Mesin Aktif: Google Gemini + Google Search" if GEMINI_API_KEY else "🌐 Mesin Aktif: Smart Search 2-Tahap • Multi-Vision • Image Gen")
+                st.caption("✨ Mesin Aktif: Google Gemini + Google Search Live + Image Gen" if GEMINI_API_KEY else "🌐 Mesin Aktif: Smart Search • Vision • Image Gen")
         with col_reset_chat:
             if st.button("🗑️ Bersihkan", key=f"clr_{state_key}", use_container_width=True):
                 del st.session_state[state_key]
                 st.rerun()
 
-        # Bar Alat Multimodal Khusus Mode di Luar Operasional
         attached_raw_bytes = None
         use_live_web = True
         force_img_gen = False
@@ -2663,7 +2755,6 @@ if is_valid_user:
                         st.session_state["upl_ver_umum"] += 1
                         st.rerun()
 
-        # Tombol Klik Cepat 1x Tap Khusus Mode Tanya Operasional
         quick_clicked_query = None
         if is_ops_mode:
             with st.expander("⚡ Pertanyaan Cepat (Klik 1x untuk Demo / Cek Instan)", expanded=(len(st.session_state[state_key]) <= 1)):
@@ -2677,7 +2768,6 @@ if is_valid_user:
                 if qc4.button("💻 T-Code SAP", use_container_width=True):
                     quick_clicked_query = "Tampilkan daftar transaksi dan T-Code SAP Fiori yang tersedia"
 
-        # Tampilkan Riwayat Percakapan
         for idx_m, message in enumerate(st.session_state[state_key]):
             with st.chat_message(message["role"]):
                 if message.get("image_bytes"):
@@ -2709,7 +2799,7 @@ if is_valid_user:
         if is_ops_mode:
             placeholder_txt = "Tanya MID, jadwal, pencapaian, langkah SAP Fiori, atau Kata Kunci insentif..."
         elif attached_raw_bytes and not force_img_gen:
-            placeholder_txt = "Tanyakan apa yang ingin dibaca/dianalisa dari gambar terlampir..."
+            placeholder_txt = "Tanyakan apa yang ingin dibaca/dihitung dari gambar terlampir..."
         elif force_img_gen:
             placeholder_txt = "Deskripsikan gambar yang ingin dibuat (contoh: Poster K3 forklift di gudang modern)..."
         else:
@@ -2720,7 +2810,7 @@ if is_valid_user:
 
         if user_query:
             if not ACTIVE_KEYS and not GEMINI_API_KEY:
-                st.error("Gagal membaca GROQ_API_KEY di Secrets Streamlit!")
+                st.error("Gagal membaca API Key di Secrets Streamlit!")
             else:
                 prev_user_q = ""
                 for past_m in reversed(st.session_state[state_key]):
@@ -2753,7 +2843,7 @@ if is_valid_user:
                 # =============================================================
                 if want_image_gen:
                     with st.spinner("🎨 Meracik visual & membuat gambar AI (biasanya 5–15 detik)..."):
-                        en_visual_prompt, id_cap = craft_image_prompt_with_groq(user_query, ACTIVE_KEYS)
+                        en_visual_prompt, id_cap = craft_image_prompt_smart(user_query, ACTIVE_KEYS)
                         gen_bytes, gen_err = generate_free_ai_image(en_visual_prompt)
 
                     if gen_bytes:
@@ -2777,25 +2867,24 @@ if is_valid_user:
                     st.rerun()
 
                 # =============================================================
-                # CABANG B: TANYA GAMBAR / VISION AI MULTI-ENGINE
+                # CABANG B: TANYA GAMBAR / VISION AI (GEMINI AUTO-MODEL)
                 # =============================================================
                 elif (not is_ops_mode) and img_b64_payload:
-                    with st.spinner("👁️ Membaca & menganalisa detail foto..."):
+                    with st.spinner("👁️ Google Gemini sedang mengamati detail foto..."):
                         vis_reply, vis_err = analyze_image_multimodal(user_query, img_b64_payload, user_nama, ACTIVE_KEYS)
 
                     if vis_reply:
                         st.session_state[state_key].append({"role": "assistant", "content": vis_reply})
                         log_chat_to_sheet(user_nik, user_nama, f"[Vision Gambar] {user_query}", vis_reply)
                     else:
-                        fail_msg = f"⚠️ Maaf, semua jalur pembaca gambar sedang sibuk ({vis_err}). Silakan coba lampirkan kembali sesaat lagi."
+                        fail_msg = f"⚠️ Gagal membaca foto ({vis_err}). Pastikan `GEMINI_API_KEY` sudah disimpan di Secrets Streamlit."
                         st.session_state[state_key].append({"role": "assistant", "content": fail_msg})
 
-                    # Lepas lampiran otomatis setelah dijawab agar tidak mengunci chat berikutnya
                     st.session_state["upl_ver_umum"] += 1
                     st.rerun()
 
                 # =============================================================
-                # CABANG C: CHAT OPERASIONAL KETAT vs CHAT UMUM + SMART SEARCH
+                # CABANG C: CHAT OPERASIONAL KETAT vs CHAT UMUM GEMINI + SEARCH
                 # =============================================================
                 else:
                     bot_reply = None
@@ -2803,11 +2892,10 @@ if is_valid_user:
                     last_err = "Gagal memproses pesan."
                     wib_today_str = datetime.now(timezone(timedelta(hours=7))).strftime("%d %B %Y")
 
-                    # Jika Mode Umum & GEMINI_API_KEY tersedia, prioritaskan Gemini + Google Search Live
                     if (not is_ops_mode) and GEMINI_API_KEY:
-                        with st.spinner("🌐 Mencari di Google & menyusun jawaban..."):
-                            g_ans, g_srcs, g_err = ask_gemini_general_with_google_search(
-                                user_query, st.session_state[state_key], user_nama, use_web=use_live_web
+                        with st.spinner("✨ Google Gemini sedang mencari referensi & menyusun jawaban..."):
+                            g_ans, g_srcs, g_err = ask_gemini_general(
+                                user_query, st.session_state[state_key], user_nama, ACTIVE_KEYS, use_web=use_live_web
                             )
                             if g_ans:
                                 bot_reply = g_ans
@@ -2815,7 +2903,6 @@ if is_valid_user:
                             else:
                                 last_err = g_err or last_err
 
-                    # Jalur Utama Operasional (100% Google Sheet) ATAU Jalur Umum Groq + Smart Search 2-Tahap
                     if not bot_reply:
                         if is_ops_mode:
                             context_data = get_operational_context_universal(
@@ -2842,19 +2929,15 @@ if is_valid_user:
                                 system_prompt = (
                                     "Kamu adalah asisten AI pengetahuan umum berbahasa Indonesia yang cerdas, faktual, dan objektif.\n"
                                     f"Tanggal hari ini: {wib_today_str}. Nama pengguna: {user_nama}.\n\n"
-                                    "ATURAN KERAS ANTI-HALUSINASI (WAJIB DIPATUHI):\n"
-                                    "1. DATA INTERNET SUDAH TERSEDIA DI BAWAH: Sistem Python SUDAH mengambilkan data berita dan Wikipedia terbaru hari ini pada bagian [FAKTA INTERNET LIVE HARI INI]. JANGAN mengatakan 'saya tidak dapat mengakses internet real-time'—langsung gunakan fakta di bawah untuk menjawab!\n"
-                                    "2. DILARANG KERAS MENGARANG JUDUL LAGU / PASAL / ANGKA FIKTIF: Hanya sebutkan judul lagu, tahun rilis, daerah asal, atau isi peraturan yang TERTULIS NYATA di dalam [FAKTA INTERNET LIVE HARI INI]. Jangan pernah membuat tabel lagu/fakta karangan sendiri di luar teks referensi!\n"
-                                    "3. Jika referensi menampilkan berita terbaru dan daftar karya dari Wikipedia, rangkum dengan rapi dan pisahkan mana info berita terbaru dan mana karya populernya yang tercatat.\n\n"
+                                    "ATURAN ANTI-HALUSINASI:\n"
+                                    "1. Gunakan fakta pada [FAKTA INTERNET LIVE HARI INI] di bawah untuk menjawab.\n"
+                                    "2. Hanya sebutkan judul lagu, tahun rilis, daerah asal, atau isi peraturan yang tertulis nyata di referensi.\n\n"
                                     f"{web_context_txt}"
                                 )
                             else:
                                 system_prompt = (
                                     "Kamu adalah asisten AI umum berbahasa Indonesia yang jujur, cerdas, dan akurat.\n"
-                                    f"Tanggal hari ini: {wib_today_str}. Nama pengguna: {user_nama}.\n\n"
-                                    "PEDOMAN:\n"
-                                    "1. Jawab pertanyaan logika, matematika, rumus Excel/Google Sheets, penulisan, atau konsep umum dengan jelas dan tepat.\n"
-                                    "2. DILARANG MENGARANG FAKTA SPESIFIK: Jika ditanya rilisan lagu terbaru, berita spesifik, atau pasal peraturan yang kamu tidak yakin hafal secara persis, katakan jujur tanpa mengarang judul atau tabel palsu."
+                                    f"Tanggal hari ini: {wib_today_str}. Nama pengguna: {user_nama}."
                                 )
 
                         with st.spinner("Memproses jawaban..."):
@@ -2901,6 +2984,10 @@ if is_valid_user:
                                 except Exception as err:
                                     last_err = str(err)
                                     continue
+
+                            # Jika seluruh kunci Groq limit saat Mode Operasional, otomatis backup dengan Gemini
+                            if (not bot_reply) and is_ops_mode and GEMINI_API_KEY:
+                                bot_reply = ask_gemini_operational_backup(system_prompt, st.session_state[state_key], user_query)
 
                     if bot_reply:
                         with st.chat_message("assistant"):
