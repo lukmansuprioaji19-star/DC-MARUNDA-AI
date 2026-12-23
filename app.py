@@ -1,8 +1,12 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 from groq import Groq
 import requests
 import json
+import math
+import re
+import html
 from urllib.parse import quote
 from datetime import datetime, timezone, timedelta
 
@@ -38,6 +42,21 @@ LOG_WEBHOOK_URL = st.secrets.get("LOG_WEBHOOK_URL", "")
 
 # 5. ID Google Sheet Operasional DC Marunda
 SHEET_ID = "1pCLPIS2Gi55_hQPTAp8v753TeU6WWPbchAAKGPDg6wE"
+
+MONTH_MAP_ID = {
+    "januari": 1, "jan": 1, "january": 1,
+    "februari": 2, "feb": 2, "february": 2,
+    "maret": 3, "mar": 3, "march": 3,
+    "april": 4, "apr": 4,
+    "mei": 5, "may": 5,
+    "juni": 6, "jun": 6, "june": 6,
+    "juli": 7, "jul": 7, "july": 7,
+    "agustus": 8, "agu": 8, "ags": 8, "aug": 8, "august": 8,
+    "september": 9, "sep": 9, "sept": 9,
+    "oktober": 10, "okt": 10, "oct": 10, "october": 10,
+    "november": 11, "nov": 11,
+    "desember": 12, "des": 12, "dec": 12, "december": 12,
+}
 
 @st.cache_data(ttl=15)
 def load_sheet_df(sheet_id, tab_name):
@@ -110,12 +129,497 @@ def format_rupiah(val):
     return f"Rp {int(round(val)):,}".replace(",", ".")
 
 def format_box(val):
-    if val == int(val):
-        return f"{int(val):,}".replace(",", ".")
+    if abs(val - round(val)) < 1e-6:
+        return f"{int(round(val)):,}".replace(",", ".")
     return f"{val:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+def format_header_number(val, compact=False):
+    if not compact:
+        return format_box(val)
+    if val >= 100:
+        return f"{int(round(val)):,}".replace(",", ".")
+    elif val >= 10:
+        s = f"{val:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        return s[:-2] if s.endswith(",0") else s
+    return format_box(val)
+
+def month_sort_key(bulan_val):
+    s = str(bulan_val).strip().lower()
+    yr_match = re.search(r'(20\d{2})', s)
+    yr = int(yr_match.group(1)) if yr_match else 9999
+    m_num = 99
+    for token in re.split(r'[\s\-/]+', s):
+        if token in MONTH_MAP_ID:
+            m_num = MONTH_MAP_ID[token]
+            break
+    return (yr, m_num, s)
+
+def extract_row_years(df_target, parsed_dates):
+    years = []
+    bulan_series = df_target["Bulan"] if "Bulan" in df_target.columns else pd.Series([""] * len(df_target), index=df_target.index)
+    for idx in df_target.index:
+        dt_val = parsed_dates.loc[idx] if idx in parsed_dates.index else None
+        if pd.notna(dt_val) and hasattr(dt_val, "year"):
+            years.append(str(dt_val.year))
+        else:
+            b_str = str(bulan_series.loc[idx])
+            m = re.search(r'(20\d{2})', b_str)
+            years.append(m.group(1) if m else "")
+    return pd.Series(years, index=df_target.index)
 
 def get_box_col_name(df):
     return next((c for c in df.columns if "total box" in c.lower()), "Qty" if "Qty" in df.columns else None)
+
+# =========================================================================
+# ENGINE VISUALISASI GRAFIK 3D INTERAKTIF (TANPA LIBRARY TAMBAHAN)
+# =========================================================================
+def adjust_hex_color(hex_str, factor):
+    h = str(hex_str).lstrip("#")
+    if len(h) != 6:
+        return "#38bdf8"
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    if factor > 1.0:
+        t = min(1.0, factor - 1.0)
+        r = int(r + (255 - r) * t)
+        g = int(g + (255 - g) * t)
+        b = int(b + (255 - b) * t)
+    else:
+        r = int(r * factor)
+        g = int(g * factor)
+        b = int(b * factor)
+    return f"#{max(0, min(255, r)):02x}{max(0, min(255, g)):02x}{max(0, min(255, b)):02x}"
+
+def nice_axis_max(max_val):
+    if max_val <= 0:
+        return 10.0
+    mag = 10 ** math.floor(math.log10(max_val))
+    norm = max_val / mag
+    for step in [1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]:
+        if step >= norm * 1.08:
+            return step * mag
+    return 12.0 * mag
+
+def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
+    if not items:
+        return
+    n = len(items)
+    compact_mode = n > 10
+
+    if n <= 6:
+        slot_w, bar_w, dx, dy = 96, 44, 14, 10
+        lbl_angle = 0
+        val_font = 12
+    elif n <= 14:
+        slot_w, bar_w, dx, dy = 54, 26, 10, 8
+        lbl_angle = -30
+        val_font = 11
+    else:
+        slot_w, bar_w, dx, dy = 31, 17, 7, 6
+        lbl_angle = -45
+        val_font = 10
+
+    left_pad = 66
+    right_pad = 34
+    top_pad = 64
+    plot_h = 225
+    bottom_pad = 92
+
+    plot_w = max(460, n * slot_w + 20)
+    svg_w = left_pad + plot_w + right_pad
+    base_y = top_pad + plot_h
+    svg_h = base_y + bottom_pad
+    min_css_w = min(svg_w, 660) if n > 10 else 320
+
+    max_raw = max((it["value"] for it in items), default=1.0)
+    y_max = nice_axis_max(max_raw)
+
+    defs_list = []
+    grid_list = []
+    bars_list = []
+
+    # Dinding Belakang & Lantai Panggung 3D
+    wall_back = (
+        f'<polygon points="{left_pad + dx},{top_pad - dy} {left_pad + plot_w + dx},{top_pad - dy} '
+        f'{left_pad + plot_w + dx},{base_y - dy} {left_pad + dx},{base_y - dy}" '
+        f'fill="rgba(30,41,59,0.28)" />'
+    )
+    wall_left = (
+        f'<polygon points="{left_pad},{top_pad} {left_pad + dx},{top_pad - dy} '
+        f'{left_pad + dx},{base_y - dy} {left_pad},{base_y}" '
+        f'fill="rgba(15,23,42,0.45)" />'
+    )
+    floor_3d = (
+        f'<polygon points="{left_pad},{base_y} {left_pad + dx},{base_y - dy} '
+        f'{left_pad + plot_w + dx},{base_y - dy} {left_pad + plot_w},{base_y}" '
+        f'fill="rgba(51,65,85,0.45)" stroke="rgba(148,163,184,0.25)" stroke-width="1" />'
+    )
+
+    # Garis Grid Sumbu Y 3D
+    for i in range(5):
+        ratio = i / 4.0
+        g_val = y_max * ratio
+        gy = base_y - (plot_h * ratio)
+        lbl_y = format_header_number(g_val, compact=True)
+        grid_list.append(
+            f'<polyline points="{left_pad},{gy:.1f} {left_pad + dx},{gy - dy:.1f} {left_pad + plot_w + dx},{gy - dy:.1f}" '
+            f'fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="1" />'
+            f'<text x="{left_pad - 8}" y="{gy + 4:.1f}" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="sans-serif">{html.escape(lbl_y)}</text>'
+        )
+
+    # Gambar Balok 3D + Angka Header Data
+    start_x = left_pad + (plot_w - n * slot_w) / 2.0
+    for idx, it in enumerate(items):
+        val = float(it["value"])
+        h = max(3.0, (val / y_max) * plot_h) if val > 0 else 0.0
+        x = start_x + idx * slot_w + (slot_w - bar_w) / 2.0
+        y = base_y - h
+
+        base_col = it.get("color", "#38bdf8")
+        top_col = adjust_hex_color(base_col, 1.35)
+        bot_col = adjust_hex_color(base_col, 0.80)
+        side_col = adjust_hex_color(base_col, 0.58)
+        grad_id = f"grad_{chart_id}_{idx}"
+
+        defs_list.append(
+            f'<linearGradient id="{grad_id}" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0%" stop-color="{base_col}" />'
+            f'<stop offset="100%" stop-color="{bot_col}" />'
+            f'</linearGradient>'
+        )
+
+        safe_label = html.escape(str(it["label"]), quote=True)
+        safe_disp = html.escape(str(it["header_text"]), quote=True)
+        safe_tip = html.escape(str(it["tooltip"]), quote=True)
+
+        front_rect = f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{h:.1f}" fill="url(#{grad_id})" />'
+        top_face = (
+            f'<polygon points="{x:.1f},{y:.1f} {x + dx:.1f},{y - dy:.1f} '
+            f'{x + bar_w + dx:.1f},{y - dy:.1f} {x + bar_w:.1f},{y:.1f}" fill="{top_col}" />'
+        )
+        side_face = (
+            f'<polygon points="{x + bar_w:.1f},{y:.1f} {x + bar_w + dx:.1f},{y - dy:.1f} '
+            f'{x + bar_w + dx:.1f},{base_y - dy:.1f} {x + bar_w:.1f},{base_y:.1f}" fill="{side_col}" />'
+        )
+
+        # Posisi Angka Header di Atas Atap 3D
+        hx = x + (bar_w / 2.0) + (dx * 0.55)
+        hy = y - dy - 6.0
+        if lbl_angle == 0:
+            header_svg = (
+                f'<text x="{hx:.1f}" y="{hy:.1f}" text-anchor="middle" fill="#f8fafc" '
+                f'font-size="{val_font}" font-weight="700" font-family="sans-serif" '
+                f'style="paint-order:stroke;stroke:#0e1117;stroke-width:3px;stroke-linejoin:round;">{safe_disp}</text>'
+            )
+        else:
+            header_svg = (
+                f'<text x="{hx:.1f}" y="{hy:.1f}" text-anchor="start" fill="#f8fafc" '
+                f'font-size="{val_font}" font-weight="700" font-family="sans-serif" '
+                f'transform="rotate({lbl_angle} {hx:.1f} {hy:.1f})" '
+                f'style="paint-order:stroke;stroke:#0e1117;stroke-width:3px;stroke-linejoin:round;">{safe_disp}</text>'
+            )
+
+        # Label Kategori Sumbu X
+        lx = x + bar_w / 2.0
+        ly = base_y + 14
+        if n <= 6:
+            x_lbl_svg = (
+                f'<text x="{lx:.1f}" y="{ly + 6:.1f}" text-anchor="middle" fill="#e2e8f0" '
+                f'font-size="11.5" font-weight="600" font-family="sans-serif">{safe_label}</text>'
+            )
+        else:
+            x_lbl_svg = (
+                f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="end" fill="#cbd5e1" '
+                f'font-size="10.5" font-family="sans-serif" transform="rotate(-55 {lx:.1f} {ly:.1f})">{safe_label}</text>'
+            )
+
+        bars_list.append(
+            f'<g class="bar3d-item" data-tip="{safe_tip}">'
+            f'{side_face}{front_rect}{top_face}{header_svg}'
+            f'</g>{x_lbl_svg}'
+        )
+
+    html_code = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <style>
+      body {{
+        margin: 0; padding: 0; background: transparent;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        overflow-y: hidden;
+      }}
+      .wrap3d {{
+        width: 100%; overflow-x: auto; padding-bottom: 4px;
+        background: linear-gradient(180deg, rgba(30,41,59,0.35) 0%, rgba(15,23,42,0.55) 100%);
+        border: 1px solid rgba(148,163,184,0.18); border-radius: 12px;
+      }}
+      .bar3d-item {{
+        cursor: pointer; transition: transform 0.18s ease, filter 0.18s ease;
+      }}
+      .bar3d-item:hover {{
+        transform: translateY(-4px); filter: brightness(1.16);
+      }}
+      .tip3d {{
+        position: fixed; display: none; pointer-events: none; z-index: 9999;
+        background: rgba(15, 23, 42, 0.96); color: #f8fafc;
+        border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 8px;
+        padding: 8px 11px; font-size: 12px; line-height: 1.45;
+        box-shadow: 0 8px 20px rgba(0,0,0,0.45); white-space: nowrap;
+      }}
+    </style>
+    </head>
+    <body>
+      <div class="wrap3d">
+        <svg viewBox="0 0 {svg_w} {svg_h}" style="width:100%; min-width:{min_css_w}px; height:auto; display:block;">
+          <defs>{"".join(defs_list)}</defs>
+          {wall_back}
+          {wall_left}
+          {"".join(grid_list)}
+          {floor_3d}
+          {"".join(bars_list)}
+        </svg>
+      </div>
+      <div id="tip" class="tip3d"></div>
+      <script>
+        const tip = document.getElementById('tip');
+        document.querySelectorAll('.bar3d-item').forEach(el => {{
+          el.addEventListener('mousemove', e => {{
+            tip.innerHTML = el.getAttribute('data-tip');
+            tip.style.display = 'block';
+            const pad = 10;
+            const r = tip.getBoundingClientRect();
+            let left = e.clientX + 14;
+            let top = e.clientY - 12;
+            if (left + r.width > window.innerWidth - pad) left = e.clientX - r.width - 14;
+            if (top + r.height > window.innerHeight - pad) top = window.innerHeight - r.height - pad;
+            if (top < pad) top = pad;
+            if (left < pad) left = pad;
+            tip.style.left = left + 'px';
+            tip.style.top = top + 'px';
+          }});
+          el.addEventListener('mouseleave', () => {{ tip.style.display = 'none'; }});
+        }});
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html_code, height=415)
+
+def render_3d_pie_chart(slices_data):
+    if not slices_data:
+        return
+
+    total_val = sum(float(s["value"]) for s in slices_data)
+    if total_val <= 0:
+        return
+
+    cx, cy = 220.0, 122.0
+    rx, ry = 152.0, 82.0
+    depth = 26.0
+    svg_w, svg_h = 440, 268
+
+    walls_svg = []
+    tops_svg = []
+    labels_svg = []
+    legend_items_html = []
+
+    cur_angle = 1.5 * math.pi  # Mulai dari arah jam 12 searah jarum jam
+    single_slice = len(slices_data) == 1
+
+    for idx, s in enumerate(slices_data):
+        val = float(s["value"])
+        pct = (val / total_val) * 100.0
+        span = (val / total_val) * 2.0 * math.pi
+        t1 = cur_angle % (2.0 * math.pi)
+        t2 = t1 + span
+        cur_angle = t1 + span
+
+        col = s["color"]
+        side_col = adjust_hex_color(col, 0.58)
+        top_hi = adjust_hex_color(col, 1.18)
+        grad_id = f"pgrad_{idx}"
+
+        safe_name = html.escape(str(s["label"]), quote=True)
+        safe_rp = html.escape(str(s["rp_text"]), quote=True)
+        safe_tip = html.escape(str(s["tooltip"]), quote=True)
+
+        # 1. Dinding Samping Silinder 3D (Bagian Depan Sudut 0 s/d Pi)
+        if single_slice:
+            vis_arcs = [(0.0, math.pi)]
+        else:
+            vis_arcs = []
+            for offset in (0.0, 2.0 * math.pi):
+                a_start = max(t1, offset) - offset
+                a_end = min(t2, offset + math.pi) - offset
+                if a_end - a_start > 1e-4:
+                    vis_arcs.append((a_start, a_end))
+
+        for a1, a2 in vis_arcs:
+            x1, y1 = cx + rx * math.cos(a1), cy + ry * math.sin(a1)
+            x2, y2 = cx + rx * math.cos(a2), cy + ry * math.sin(a2)
+            wall_d = (
+                f"M {x1:.2f} {y1:.2f} "
+                f"A {rx:.2f} {ry:.2f} 0 0 1 {x2:.2f} {y2:.2f} "
+                f"L {x2:.2f} {y2 + depth:.2f} "
+                f"A {rx:.2f} {ry:.2f} 0 0 0 {x1:.2f} {y1 + depth:.2f} Z"
+            )
+            walls_svg.append(f'<path d="{wall_d}" fill="{side_col}" class="pie-part-{idx}" data-tip="{safe_tip}" />')
+
+        # 2. Permukaan Atas Irisan 3D Pie
+        defs_grad = (
+            f'<radialGradient id="{grad_id}" cx="38%" cy="35%" r="70%">'
+            f'<stop offset="0%" stop-color="{top_hi}" />'
+            f'<stop offset="100%" stop-color="{col}" />'
+            f'</radialGradient>'
+        )
+        if single_slice or span >= 2.0 * math.pi - 1e-4:
+            tops_svg.append(
+                f'<defs>{defs_grad}</defs>'
+                f'<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="url(#{grad_id})" '
+                f'stroke="#0f172a" stroke-width="1.2" class="pie-slice pie-part-{idx}" data-tip="{safe_tip}" />'
+            )
+        else:
+            x1, y1 = cx + rx * math.cos(t1), cy + ry * math.sin(t1)
+            x2, y2 = cx + rx * math.cos(t2), cy + ry * math.sin(t2)
+            large_arc = 1 if span > math.pi else 0
+            wedge_d = (
+                f"M {cx:.2f} {cy:.2f} L {x1:.2f} {y1:.2f} "
+                f"A {rx:.2f} {ry:.2f} 0 {large_arc} 1 {x2:.2f} {y2:.2f} Z"
+            )
+            tops_svg.append(
+                f'<defs>{defs_grad}</defs>'
+                f'<path d="{wedge_d}" fill="url(#{grad_id})" stroke="#0f172a" stroke-width="1.3" '
+                f'class="pie-slice pie-part-{idx}" data-tip="{safe_tip}" />'
+            )
+
+        # 3. Label Persentase di Atas Irisan (>= 4.5%)
+        if pct >= 4.5:
+            mid_a = t1 + span / 2.0
+            lx = cx + rx * 0.64 * math.cos(mid_a)
+            ly = cy + ry * 0.64 * math.sin(mid_a) + 4.0
+            labels_svg.append(
+                f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="middle" fill="#ffffff" '
+                f'font-size="11.5" font-weight="700" font-family="sans-serif" pointer-events="none" '
+                f'style="paint-order:stroke;stroke:rgba(15,23,42,0.9);stroke-width:3.2px;stroke-linejoin:round;">'
+                f'{pct:.1f}%</text>'
+            )
+
+        # 4. Kartu Legenda Interaktif Top 10 + Others
+        legend_items_html.append(
+            f'<div class="leg-item" data-idx="{idx}" data-tip="{safe_tip}">'
+            f'  <span class="leg-dot" style="background:{col};"></span>'
+            f'  <span class="leg-name">{safe_name}</span>'
+            f'  <span class="leg-val">{safe_rp} <b>({pct:.1f}%)</b></span>'
+            f'</div>'
+        )
+
+    row_count = (len(slices_data) + 1) // 2
+    iframe_h = 285 + row_count * 34
+
+    html_code = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <style>
+      body {{
+        margin: 0; padding: 0; background: transparent;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        color: #f8fafc; overflow: hidden;
+      }}
+      .card3d {{
+        background: linear-gradient(180deg, rgba(30,41,59,0.35) 0%, rgba(15,23,42,0.58) 100%);
+        border: 1px solid rgba(148,163,184,0.18); border-radius: 12px;
+        padding: 10px 14px 14px 14px;
+      }}
+      .pie-slice {{
+        cursor: pointer; transition: filter 0.18s ease;
+      }}
+      .pie-slice:hover, .active-slice {{
+        filter: brightness(1.22) drop-shadow(0 0 6px rgba(255,255,255,0.35));
+      }}
+      .leg-grid {{
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px 12px; margin-top: 4px;
+      }}
+      @media (max-width: 520px) {{
+        .leg-grid {{ grid-template-columns: 1fr; }}
+      }}
+      .leg-item {{
+        display: flex; align-items: center; gap: 7px;
+        background: rgba(15,23,42,0.55); border: 1px solid rgba(148,163,184,0.14);
+        border-radius: 7px; padding: 5px 8px; font-size: 11.5px; cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }}
+      .leg-item:hover {{
+        background: rgba(51,65,85,0.65); border-color: rgba(56,189,248,0.45);
+      }}
+      .leg-dot {{
+        width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0;
+      }}
+      .leg-name {{
+        color: #e2e8f0; font-weight: 600; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; flex: 1;
+      }}
+      .leg-val {{
+        color: #94a3b8; font-size: 11px; white-space: nowrap;
+      }}
+      .leg-val b {{ color: #38bdf8; }}
+      .tip3d {{
+        position: fixed; display: none; pointer-events: none; z-index: 9999;
+        background: rgba(15, 23, 42, 0.96); color: #f8fafc;
+        border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 8px;
+        padding: 8px 11px; font-size: 12px; line-height: 1.45;
+        box-shadow: 0 8px 20px rgba(0,0,0,0.5); white-space: nowrap;
+      }}
+    </style>
+    </head>
+    <body>
+      <div class="card3d">
+        <svg viewBox="0 0 {svg_w} {svg_h}" style="width:100%; max-width:440px; height:auto; display:block; margin:0 auto;">
+          <ellipse cx="{cx}" cy="{cy + depth + 10}" rx="{rx * 0.94}" ry="{ry * 0.88}" fill="rgba(0,0,0,0.38)" />
+          {"".join(walls_svg)}
+          {"".join(tops_svg)}
+          {"".join(labels_svg)}
+        </svg>
+        <div class="leg-grid">
+          {"".join(legend_items_html)}
+        </div>
+      </div>
+      <div id="tip" class="tip3d"></div>
+      <script>
+        const tip = document.getElementById('tip');
+        function showTip(e, htmlTxt) {{
+          tip.innerHTML = htmlTxt;
+          tip.style.display = 'block';
+          const pad = 10;
+          const r = tip.getBoundingClientRect();
+          let left = e.clientX + 14;
+          let top = e.clientY - 12;
+          if (left + r.width > window.innerWidth - pad) left = e.clientX - r.width - 14;
+          if (top + r.height > window.innerHeight - pad) top = window.innerHeight - r.height - pad;
+          if (top < pad) top = pad;
+          if (left < pad) left = pad;
+          tip.style.left = left + 'px';
+          tip.style.top = top + 'px';
+        }}
+        document.querySelectorAll('[data-tip]').forEach(el => {{
+          el.addEventListener('mousemove', e => showTip(e, el.getAttribute('data-tip')));
+          el.addEventListener('mouseleave', () => {{ tip.style.display = 'none'; }});
+        }});
+        document.querySelectorAll('.leg-item').forEach(item => {{
+          const idx = item.getAttribute('data-idx');
+          item.addEventListener('mouseenter', () => {{
+            document.querySelectorAll('.pie-part-' + idx).forEach(p => p.classList.add('active-slice'));
+          }});
+          item.addEventListener('mouseleave', () => {{
+            document.querySelectorAll('.pie-part-' + idx).forEach(p => p.classList.remove('active-slice'));
+          }});
+        }});
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html_code, height=max(460, iframe_h))
 
 def build_wa_recap(tgl_obj, zona_str, pic_nama, pic_nik, df_zone, reasons_dict, box_col, reason_map):
     if df_zone.empty:
@@ -193,35 +697,39 @@ def get_damage_analytics_context(sheet_id):
     )
     
     if "Bulan" in df_calc.columns:
-        rekap_bulan = df_calc.groupby("Bulan", dropna=False).agg(Total_Box=("Box_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
-        rekap_bulan["Total_Box"] = rekap_bulan["Total_Box"].apply(format_box) + " Box"
-        rekap_bulan["Total_Nilai"] = rekap_bulan["Total_Nilai"].apply(format_rupiah)
-        summary_parts.append("\n[REKAP PER BULAN]:\n" + df_to_clean_table(rekap_bulan))
-        
-        if "Brand" in df_calc.columns:
-            top_brand_rows = []
-            for bln, grp in df_calc.groupby("Bulan", dropna=False):
-                grp_brand = grp.groupby("Brand", dropna=False).agg(Box=("Box_Num", "sum"), Nilai=("Harga_Num", "sum")).reset_index()
+        monthly_rows = []
+        grouped_bln = sorted(df_calc.groupby("Bulan", dropna=False), key=lambda x: month_sort_key(x[0]))
+        for bln, grp in grouped_bln:
+            tot_b = grp["Box_Num"].sum()
+            tot_v = grp["Harga_Num"].sum()
+            top_m_txt, top_b_txt = "-", "-"
+            if "Brand" in grp.columns:
+                grp_brand = grp[grp["Brand"].notna() & (grp["Brand"].astype(str).str.strip() != "")].groupby("Brand", as_index=False).agg(Box=("Box_Num", "sum"), Nilai=("Harga_Num", "sum"))
                 if not grp_brand.empty:
-                    top_val_row = grp_brand.sort_values(by="Nilai", ascending=False).iloc[0]
-                    top_qty_row = grp_brand.sort_values(by="Box", ascending=False).iloc[0]
-                    top_brand_rows.append({
-                        "Bulan": str(bln),
-                        "Brand_Termahal": f"{top_val_row['Brand']} ({format_rupiah(top_val_row['Nilai'])})",
-                        "Brand_Terbanyak_Box": f"{top_qty_row['Brand']} ({format_box(top_qty_row['Box'])} Box)"
-                    })
-            if top_brand_rows:
-                summary_parts.append("\n[BRAND PALING TINGGI SETIAP BULAN]:\n" + df_to_clean_table(pd.DataFrame(top_brand_rows)))
+                    tv = grp_brand.sort_values(by="Nilai", ascending=False).iloc[0]
+                    tb = grp_brand.sort_values(by="Box", ascending=False).iloc[0]
+                    top_m_txt = f"{tv['Brand']} ({format_rupiah(tv['Nilai'])})"
+                    top_b_txt = f"{tb['Brand']} ({format_box(tb['Box'])} Box)"
+            monthly_rows.append({
+                "Bulan": str(bln),
+                "Total_Box_Bulan": f"{format_box(tot_b)} Box",
+                "Total_Value_Bulan": format_rupiah(tot_v),
+                "Brand_Termahal": top_m_txt,
+                "Brand_Terbanyak_Box": top_b_txt
+            })
+        if monthly_rows:
+            summary_parts.append("\n[REKAP TOTAL VALUE BULANAN & BRAND TERTINGGI]:\n" + df_to_clean_table(pd.DataFrame(monthly_rows)))
         
     if "Brand" in df_calc.columns:
         rekap_brand = df_calc.groupby("Brand", dropna=False).agg(Total_Box=("Box_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
         rekap_brand = rekap_brand.sort_values(by="Total_Nilai", ascending=False)
         rekap_brand["Total_Box"] = rekap_brand["Total_Box"].apply(format_box) + " Box"
         rekap_brand["Total_Nilai"] = rekap_brand["Total_Nilai"].apply(format_rupiah)
-        summary_parts.append("\n[REKAP PER BRAND (URUT NILAI TERTINGGI)]:\n" + df_to_clean_table(rekap_brand))
+        summary_parts.append("\n[REKAP TOP 15 BRAND (URUT NILAI TERTINGGI)]:\n" + df_to_clean_table(rekap_brand.head(15)))
         
     if "Zona" in df_calc.columns:
         rekap_zona = df_calc.groupby("Zona", dropna=False).agg(Total_Box=("Box_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
+        rekap_zona = rekap_zona.sort_values(by="Total_Box", ascending=False)
         rekap_zona["Total_Box"] = rekap_zona["Total_Box"].apply(format_box) + " Box"
         rekap_zona["Total_Nilai"] = rekap_zona["Total_Nilai"].apply(format_rupiah)
         summary_parts.append("\n[REKAP PER ZONA]:\n" + df_to_clean_table(rekap_zona))
@@ -233,7 +741,7 @@ def get_damage_analytics_context(sheet_id):
         rekap_reason["Total_Nilai"] = rekap_reason["Total_Nilai"].apply(format_rupiah)
         summary_parts.append("\n[REKAP PER REASON]:\n" + df_to_clean_table(rekap_reason))
 
-    summary_parts.append("\n[DETAIL DATA WAREHOUSE DAMAGE (40 BARIS TERAKHIR)]:\n" + df_to_clean_table(df.tail(40)))
+    summary_parts.append("\n[DETAIL DATA WAREHOUSE DAMAGE (30 BARIS TERAKHIR)]:\n" + df_to_clean_table(df.tail(30)))
     return "\n".join(summary_parts)
 
 def search_identitas_data(sheet_id, query):
@@ -461,7 +969,7 @@ if is_valid_user:
     st.markdown("---")
 
     # =========================================================================
-    # MODE 3: LAPORAN WAREHOUSE DAMAGE (KARTU HP + SAKLAR PER 10 + AUTO REKAP)
+    # MODE 3: LAPORAN WAREHOUSE DAMAGE (KARTU HP + 3D ANALYTICS + FILTER TAHUN)
     # =========================================================================
     if mode_pilihan == "⚠️ Laporan Warehouse Damage":
         col_title, col_ref = st.columns([4, 1])
@@ -490,65 +998,83 @@ if is_valid_user:
                 return pd.to_datetime(tgl_str_clean, dayfirst=True, errors="coerce").dt.date
 
             def render_grafik_damage(df_src):
-                df_chart = df_src.copy()
-                df_chart["Parsed_Date"] = parse_sheet_dates(df_chart)
-                valid_dates = df_chart["Parsed_Date"].dropna()
-                
+                df_all = df_src.copy()
+                df_all["Parsed_Date"] = parse_sheet_dates(df_all)
+                df_all["Year_Str"] = extract_row_years(df_all, df_all["Parsed_Date"])
+
+                avail_years = sorted([y for y in df_all["Year_Str"].unique().tolist() if y != ""], reverse=True)
+                year_options = avail_years + ["Semua Tahun"] if avail_years else ["Semua Tahun"]
+
+                st.markdown("##### 📅 Filter Tahun & Rentang Tanggal Analisa")
+                c_yr, c_tgl1, c_tgl2 = st.columns([1, 1.2, 1.2])
+                with c_yr:
+                    pilih_tahun = st.selectbox("🗓️ Tahun:", year_options, index=0, key="analisa_pilih_tahun")
+
+                if pilih_tahun != "Semua Tahun":
+                    df_yr_scope = df_all[df_all["Year_Str"] == pilih_tahun].copy()
+                else:
+                    df_yr_scope = df_all.copy()
+
+                valid_dates = df_yr_scope["Parsed_Date"].dropna()
                 min_dt = valid_dates.min() if not valid_dates.empty else wib_now
-                max_dt = max(valid_dates.max(), wib_now) if not valid_dates.empty else wib_now
-                
-                st.markdown("##### 📅 Filter Rentang Tanggal Analisa")
-                c_tgl1, c_tgl2 = st.columns(2)
+                max_dt = valid_dates.max() if not valid_dates.empty else wib_now
+
                 with c_tgl1:
-                    tgl_awal = st.date_input("Dari Tanggal:", value=min_dt, format="DD/MM/YYYY", key="analisa_tgl_awal")
+                    tgl_awal = st.date_input("Dari Tanggal:", value=min_dt, format="DD/MM/YYYY", key=f"analisa_tgl_awal_{pilih_tahun}")
                 with c_tgl2:
-                    tgl_akhir = st.date_input("Sampai Tanggal:", value=max_dt, format="DD/MM/YYYY", key="analisa_tgl_akhir")
-                
-                if tgl_awal and tgl_akhir:
-                    df_chart = df_chart[(df_chart["Parsed_Date"] >= tgl_awal) & (df_chart["Parsed_Date"] <= tgl_akhir)]
-                
+                    tgl_akhir = st.date_input("Sampai Tanggal:", value=max_dt, format="DD/MM/YYYY", key=f"analisa_tgl_akhir_{pilih_tahun}")
+
+                df_chart = df_yr_scope.copy()
+                if tgl_awal and tgl_akhir and not valid_dates.empty:
+                    cond_dt = (df_chart["Parsed_Date"] >= tgl_awal) & (df_chart["Parsed_Date"] <= tgl_akhir)
+                    # Tetap sertakan baris di tahun terpilih jika kolom Tanggal kosong tapi Bulan punya tahun tersebut
+                    cond_no_dt = df_chart["Parsed_Date"].isna() & (pilih_tahun != "Semua Tahun")
+                    df_chart = df_chart[cond_dt | cond_no_dt]
+
                 if df_chart.empty:
-                    st.info("Tidak ada data damage pada rentang tanggal yang dipilih.")
+                    st.info("Tidak ada data damage pada filter Tahun & Rentang Tanggal yang dipilih.")
                     return
 
                 box_col = get_box_col_name(df_chart)
                 df_chart["Box_Num"] = clean_decimal_series(df_chart[box_col]) if box_col else 0.0
                 df_chart["Harga_Num"] = clean_rupiah_series(df_chart["Harga"]) if "Harga" in df_chart.columns else 0
-                
+
                 tot_box_all = df_chart["Box_Num"].sum()
                 tot_hrg_all = df_chart["Harga_Num"].sum()
-                belum_isi_cnt = sum(1 for v in df_chart.get("Reason", pd.Series(dtype=str)).fillna("") if str(v).strip() == "")
+                UNFILLED_TOKENS = {"", "belum diisi", "none", "nan", "-", "null"}
+                reason_raw = df_chart["Reason"].fillna("").astype(str).str.strip() if "Reason" in df_chart.columns else pd.Series([""] * len(df_chart), index=df_chart.index)
+                belum_isi_cnt = sum(1 for v in reason_raw if v.lower() in UNFILLED_TOKENS)
 
                 m1, m2, m3 = st.columns(3)
                 m1.metric("Total Damage (Box)", f"{format_box(tot_box_all)} Box")
                 m2.metric("Total Nilai Damage", format_rupiah(tot_hrg_all))
                 m3.metric("Status Reason", f"{len(df_chart) - belum_isi_cnt}/{len(df_chart)} Selesai")
 
-                # Tombol Export CSV untuk Excel (Bebas Blokir Security Policy)
-                df_export = df_chart.drop(columns=["Parsed_Date", "Box_Num", "Harga_Num"], errors="ignore")
+                # Tombol Export CSV untuk Excel
+                df_export = df_chart.drop(columns=["Parsed_Date", "Year_Str", "Box_Num", "Harga_Num"], errors="ignore")
                 csv_bytes = df_export.to_csv(index=False).encode("utf-8-sig")
                 st.download_button(
                     label="📥 Download Laporan Terfilter (.CSV / Excel)",
                     data=csv_bytes,
-                    file_name=f"Laporan_Warehouse_Damage_{tgl_awal}_{tgl_akhir}.csv",
+                    file_name=f"Laporan_Warehouse_Damage_{pilih_tahun}_{tgl_awal}_{tgl_akhir}.csv",
                     mime="text/csv",
                     use_container_width=True
                 )
-                
+
                 if "Brand" in df_chart.columns:
                     df_b_clean = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")]
                     if not df_b_clean.empty:
                         grp_b = df_b_clean.groupby("Brand", as_index=False).agg(Total_Box=("Box_Num", "sum"), Total_Harga=("Harga_Num", "sum"))
                         top_mahal = grp_b.sort_values(by="Total_Harga", ascending=False).iloc[0]
                         top_banyak = grp_b.sort_values(by="Total_Box", ascending=False).iloc[0]
-                        
+
                         h1, h2 = st.columns(2)
                         h1.info(f"💸 **Brand Paling Mahal:**\n**{top_mahal['Brand']}** ({format_rupiah(top_mahal['Total_Harga'])})")
                         h2.warning(f"📦 **Brand Paling Banyak:**\n**{top_banyak['Brand']}** ({format_box(top_banyak['Total_Box'])} Box)")
 
                 st.markdown("---")
-                
-                # Tabel Top 5 SKU Penyumbang Kerugian Terbesar (Analisa Pareto Eksekutif)
+
+                # Top 5 SKU Penyumbang Kerugian Terbesar
                 if "MID" in df_chart.columns and tot_hrg_all > 0:
                     st.markdown("**🔥 Top 5 Barang (SKU) Penyumbang Nilai Damage Terbesar**")
                     grp_cols = ["MID", "Desc"] if "Desc" in df_chart.columns else ["MID"]
@@ -562,42 +1088,185 @@ if is_valid_user:
                     show_sku_cols = grp_cols + ["Total Box", "Nilai Rupiah", "Kontribusi (%)"]
                     st.dataframe(top_sku[show_sku_cols], hide_index=True, use_container_width=True)
 
-                if "Bulan" in df_chart.columns and "Brand" in df_chart.columns:
-                    st.markdown("**🏆 Brand Paling Tinggi Setiap Bulannya**")
+                # TABEL REKAP TOTAL VALUE BULANAN & BRAND TERTINGGI (URUT KALENDER + TOTAL TAHUN)
+                if "Bulan" in df_chart.columns:
+                    st.markdown(f"**🏆 Rekap Total Value Bulanan & Brand Tertinggi ({pilih_tahun})**")
                     monthly_top = []
-                    for bln, grp in df_chart.groupby("Bulan", dropna=False):
-                        grp_b = grp[grp["Brand"].notna() & (grp["Brand"].astype(str).str.strip() != "")].groupby("Brand", as_index=False).agg(Box=("Box_Num", "sum"), Harga=("Harga_Num", "sum"))
-                        if not grp_b.empty:
-                            t_hrg = grp_b.sort_values(by="Harga", ascending=False).iloc[0]
-                            t_box = grp_b.sort_values(by="Box", ascending=False).iloc[0]
-                            monthly_top.append({
-                                "Bulan": str(bln),
-                                "Brand Termahal (Rp)": f"{t_hrg['Brand']} ({format_rupiah(t_hrg['Harga'])})",
-                                "Brand Terbanyak (Box)": f"{t_box['Brand']} ({format_box(t_box['Box'])} Box)"
-                            })
+                    grouped_months = sorted(df_chart.groupby("Bulan", dropna=False), key=lambda x: month_sort_key(x[0]))
+                    for bln, grp in grouped_months:
+                        tot_bln_box = grp["Box_Num"].sum()
+                        tot_bln_hrg = grp["Harga_Num"].sum()
+                        t_hrg_str, t_box_str = "-", "-"
+                        if "Brand" in grp.columns:
+                            grp_b = grp[grp["Brand"].notna() & (grp["Brand"].astype(str).str.strip() != "")].groupby("Brand", as_index=False).agg(Box=("Box_Num", "sum"), Harga=("Harga_Num", "sum"))
+                            if not grp_b.empty:
+                                t_hrg = grp_b.sort_values(by="Harga", ascending=False).iloc[0]
+                                t_box = grp_b.sort_values(by="Box", ascending=False).iloc[0]
+                                t_hrg_str = f"{t_hrg['Brand']} ({format_rupiah(t_hrg['Harga'])})"
+                                t_box_str = f"{t_box['Brand']} ({format_box(t_box['Box'])} Box)"
+                        monthly_top.append({
+                            "Bulan": str(bln),
+                            "Total Value Bulan (Rp)": format_rupiah(tot_bln_hrg),
+                            "Total Box Bulan": f"{format_box(tot_bln_box)} Box",
+                            "Brand Termahal (Rp)": t_hrg_str,
+                            "Brand Terbanyak (Box)": t_box_str
+                        })
+
                     if monthly_top:
+                        # Baris Grand Total di Bawah Tabel
+                        overall_m_str, overall_b_str = "-", "-"
+                        if "Brand" in df_chart.columns:
+                            all_b = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")].groupby("Brand", as_index=False).agg(Box=("Box_Num", "sum"), Harga=("Harga_Num", "sum"))
+                            if not all_b.empty:
+                                om = all_b.sort_values(by="Harga", ascending=False).iloc[0]
+                                ob = all_b.sort_values(by="Box", ascending=False).iloc[0]
+                                overall_m_str = f"{om['Brand']} ({format_rupiah(om['Harga'])})"
+                                overall_b_str = f"{ob['Brand']} ({format_box(ob['Box'])} Box)"
+                        monthly_top.append({
+                            "Bulan": f"📌 TOTAL ({pilih_tahun})",
+                            "Total Value Bulan (Rp)": format_rupiah(tot_hrg_all),
+                            "Total Box Bulan": f"{format_box(tot_box_all)} Box",
+                            "Brand Termahal (Rp)": overall_m_str,
+                            "Brand Terbanyak (Box)": overall_b_str
+                        })
                         st.dataframe(pd.DataFrame(monthly_top), hide_index=True, use_container_width=True)
 
-                st.markdown("**1. Grafik Damage per Reason (Total Box)**")
+                st.markdown("---")
+
+                # =================================================================
+                # 1. GRAFIK 3D DAMAGE PER REASON (TANPA "BELUM DIISI")
+                # =================================================================
+                st.markdown("**1. Grafik 3D Damage per Reason (Total Box — Hanya yang Sudah Terisi)**")
                 if "Reason" in df_chart.columns:
-                    df_chart["Reason_Label"] = df_chart["Reason"].fillna("Belum Diisi").replace("", "Belum Diisi").astype(str).str.strip()
-                    chart_reason = df_chart.groupby("Reason_Label", as_index=False)["Box_Num"].sum()
-                    chart_reason = chart_reason[chart_reason["Box_Num"] > 0]
-                    st.bar_chart(chart_reason.set_index("Reason_Label")["Box_Num"])
-                
-                st.markdown("**2. Grafik Damage per Brand (Nilai Rupiah)**")
+                    df_chart["Reason_Clean"] = df_chart["Reason"].fillna("").astype(str).str.strip()
+                    df_reason_valid = df_chart[~df_chart["Reason_Clean"].str.lower().isin(UNFILLED_TOKENS)].copy()
+
+                    if df_reason_valid.empty:
+                        st.info("Belum ada item yang diisi Reason pada periode ini (data 'Belum Diisi' disembunyikan sesuai pengaturan).")
+                    else:
+                        REASON_COLORS = {
+                            "inbound": "#ef4444",
+                            "handling": "#3b82f6",
+                            "outbound": "#eab308",
+                            "hama": "#22c55e",
+                            "skr": "#e2e8f0"
+                        }
+                        grp_r = df_reason_valid.groupby("Reason_Clean", as_index=False).agg(
+                            Box=("Box_Num", "sum"),
+                            Harga=("Harga_Num", "sum")
+                        ).sort_values(by="Box", ascending=False)
+                        grp_r = grp_r[grp_r["Box"] > 0]
+                        tot_r_box = grp_r["Box"].sum()
+
+                        reason_3d_items = []
+                        for _, r_row in grp_r.iterrows():
+                            r_name = str(r_row["Reason_Clean"])
+                            r_box = float(r_row["Box"])
+                            r_hrg = float(r_row["Harga"])
+                            r_pct = (r_box / tot_r_box * 100.0) if tot_r_box > 0 else 0.0
+                            reason_3d_items.append({
+                                "label": r_name,
+                                "value": r_box,
+                                "header_text": format_header_number(r_box, compact=False),
+                                "color": REASON_COLORS.get(r_name.lower(), "#a855f7"),
+                                "tooltip": f"<b>{html.escape(r_name)}</b><br>📦 Total: {format_box(r_box)} Box ({r_pct:.1f}%)<br>💰 Nilai: {format_rupiah(r_hrg)}"
+                            })
+                        render_3d_bar_chart(reason_3d_items, unit_label="Box", chart_id="reason3d")
+                        if belum_isi_cnt > 0:
+                            st.caption(f"ℹ️ *{belum_isi_cnt:,} baris yang belum diisi Reason disembunyikan otomatis agar perbandingan 5 sumber kerusakan terlihat proporsional.*".replace(",", "."))
+
+                # =================================================================
+                # 2. GRAFIK 3D PIE DAMAGE PER BRAND (TOP 10 TERMAHAL + OTHERS)
+                # =================================================================
+                st.markdown("**2. Grafik 3D Pie Damage per Brand (Top 10 Termahal & Others)**")
                 if "Brand" in df_chart.columns:
                     df_brand = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")]
-                    chart_brand = df_brand.groupby("Brand", as_index=False)["Harga_Num"].sum()
-                    chart_brand = chart_brand[chart_brand["Harga_Num"] > 0]
-                    st.bar_chart(chart_brand.set_index("Brand")["Harga_Num"])
-                    
-                st.markdown("**3. Grafik Damage per Zona (Total Box)**")
+                    grp_brand = df_brand.groupby("Brand", as_index=False).agg(
+                        Harga=("Harga_Num", "sum"),
+                        Box=("Box_Num", "sum")
+                    )
+                    grp_brand = grp_brand[grp_brand["Harga"] > 0].sort_values(by="Harga", ascending=False).reset_index(drop=True)
+
+                    if grp_brand.empty:
+                        st.info("Tidak ada data nilai Brand untuk ditampilkan.")
+                    else:
+                        PIE_PALETTE = [
+                            "#f43f5e", "#3b82f6", "#f59e0b", "#10b981", "#8b5cf6",
+                            "#06b6d4", "#ec4899", "#84cc16", "#f97316", "#6366f1"
+                        ]
+                        top10_b = grp_brand.head(10)
+                        rest_b = grp_brand.iloc[10:]
+                        tot_b_hrg = grp_brand["Harga"].sum()
+
+                        pie_slices = []
+                        for idx_b, b_row in top10_b.iterrows():
+                            b_name = str(b_row["Brand"])
+                            b_val = float(b_row["Harga"])
+                            b_box = float(b_row["Box"])
+                            b_pct = (b_val / tot_b_hrg * 100.0) if tot_b_hrg > 0 else 0.0
+                            pie_slices.append({
+                                "label": f"#{idx_b + 1} {b_name}",
+                                "value": b_val,
+                                "rp_text": format_rupiah(b_val),
+                                "color": PIE_PALETTE[idx_b % len(PIE_PALETTE)],
+                                "tooltip": f"<b>#{idx_b + 1} {html.escape(b_name)}</b><br>💰 Nilai: {format_rupiah(b_val)} ({b_pct:.1f}%)<br>📦 Total: {format_box(b_box)} Box"
+                            })
+
+                        if not rest_b.empty and rest_b["Harga"].sum() > 0:
+                            oth_val = float(rest_b["Harga"].sum())
+                            oth_box = float(rest_b["Box"].sum())
+                            oth_cnt = len(rest_b)
+                            oth_pct = (oth_val / tot_b_hrg * 100.0) if tot_b_hrg > 0 else 0.0
+                            pie_slices.append({
+                                "label": f"Others ({oth_cnt} Brand)",
+                                "value": oth_val,
+                                "rp_text": format_rupiah(oth_val),
+                                "color": "#64748b",
+                                "tooltip": f"<b>Others ({oth_cnt} Brand Lainnya)</b><br>💰 Nilai: {format_rupiah(oth_val)} ({oth_pct:.1f}%)<br>📦 Total: {format_box(oth_box)} Box"
+                            })
+
+                        render_3d_pie_chart(pie_slices)
+
+                # =================================================================
+                # 3. GRAFIK 3D DAMAGE PER ZONA (DENGAN ANGKA HEADER DATA)
+                # =================================================================
+                c_ztitle, c_zsort = st.columns([3, 1.3])
+                with c_ztitle:
+                    st.markdown("**3. Grafik 3D Damage per Zona (Total Box)**")
+                with c_zsort:
+                    sort_zona_desc = st.toggle("Urut Terbesar", value=False, key="sort_zona_3d")
+
                 if "Zona" in df_chart.columns:
                     df_zona = df_chart[df_chart["Zona"].notna() & (df_chart["Zona"].astype(str).str.strip() != "")]
-                    chart_zona = df_zona.groupby("Zona", as_index=False)["Box_Num"].sum()
-                    chart_zona = chart_zona[chart_zona["Box_Num"] > 0]
-                    st.bar_chart(chart_zona.set_index("Zona")["Box_Num"])
+                    grp_zona = df_zona.groupby("Zona", as_index=False).agg(
+                        Box=("Box_Num", "sum"),
+                        Harga=("Harga_Num", "sum")
+                    )
+                    grp_zona = grp_zona[grp_zona["Box"] > 0]
+                    if sort_zona_desc:
+                        grp_zona = grp_zona.sort_values(by="Box", ascending=False)
+                    else:
+                        grp_zona = grp_zona.sort_values(by="Zona", ascending=True)
+
+                    if grp_zona.empty:
+                        st.info("Tidak ada data Zona untuk ditampilkan.")
+                    else:
+                        tot_z_box = grp_zona["Box"].sum()
+                        is_compact_z = len(grp_zona) > 10
+                        zona_3d_items = []
+                        for _, z_row in grp_zona.iterrows():
+                            z_name = str(z_row["Zona"])
+                            z_box = float(z_row["Box"])
+                            z_hrg = float(z_row["Harga"])
+                            z_pct = (z_box / tot_z_box * 100.0) if tot_z_box > 0 else 0.0
+                            zona_3d_items.append({
+                                "label": z_name,
+                                "value": z_box,
+                                "header_text": format_header_number(z_box, compact=is_compact_z),
+                                "color": "#38bdf8",
+                                "tooltip": f"<b>{html.escape(z_name)}</b><br>📦 Total: {format_box(z_box)} Box ({z_pct:.1f}%)<br>💰 Nilai: {format_rupiah(z_hrg)}"
+                            })
+                        render_3d_bar_chart(zona_3d_items, unit_label="Box", chart_id="zona3d")
 
             if is_pengawas_9:
                 tab_input, tab_grafik = st.tabs(["📱 Input Cepat (HP)", "📊 Grafik & Analisa Eksekutif"])
@@ -676,18 +1345,15 @@ if is_valid_user:
                         terisi_count = sum(1 for b in all_zone_rows if current_reasons.get(b, "") != "")
                         prog_ratio = terisi_count / len(all_zone_rows) if all_zone_rows else 0.0
                         
-                        # Progress Bar Visual & Jembatan 5 Kode Warna
                         st.progress(prog_ratio, text=f"Progress Input Zona: {terisi_count} / {len(all_zone_rows)} Item ({int(prog_ratio * 100)}%)")
                         st.caption("🔴 **INB**: Inbound • 🔵 **HAN**: Handling • 🟡 **OUT**: Outbound • 🟢 **HAM**: Hama • ⚪ **SKR**: SKR")
                         
-                        # Baris Saklar Filter & Mode Tampilan
                         sw1, sw2 = st.columns(2)
                         with sw1:
                             only_unfilled = st.toggle("🔍 Hanya Belum Diisi (Sheet)", value=False, key=f"uf_{filter_key}")
                         with sw2:
                             use_table_mode = st.toggle("📋 Mode Tabel (PC)", value=False, key=f"tm_{filter_key}")
                         
-                        # Filter daftar item yang ditampilkan
                         if only_unfilled:
                             df_view = df_filtered[df_filtered["Reason"].fillna("").astype(str).str.strip() == ""].copy()
                         else:
@@ -696,7 +1362,6 @@ if is_valid_user:
                         if df_view.empty:
                             st.success("🎉 Semua item pada Tanggal & Zona ini sudah terisi di Google Sheet! Matikan saklar 'Hanya Belum Diisi' jika ingin mengubah data.")
                         else:
-                            # SISTEM PEMBAGIAN HALAMAN PER 10 ITEM
                             ITEMS_PER_PAGE = 10
                             total_items_view = len(df_view)
                             total_pages = max(1, (total_items_view + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
@@ -734,7 +1399,6 @@ if is_valid_user:
                             df_page = df_view.iloc[start_idx:end_idx].copy()
                             page_row_mapping = [int(x) for x in df_page["Baris_Sheet"].tolist()]
                             
-                            # MENU FITUR CEPAT: ISI SEKALIGUS 10 ITEM HALAMAN INI / TARIK KE BAWAH
                             with st.expander(f"⚡ Isi Cepat Sekaligus (Item {start_idx + 1}–{end_idx} di Halaman Ini)"):
                                 quick_target = st.radio(
                                     "Target Pengisian Cepat:",
@@ -778,7 +1442,6 @@ if is_valid_user:
                                         st.session_state[ver_key] += 1
                                         st.rerun()
 
-                            # TAMPILAN 1: MODE KARTU TAP HP (DEFAULT - TANPA GESER LAYAR)
                             if not use_table_mode:
                                 for offset, (_, r) in enumerate(df_page.iterrows(), start=start_idx + 1):
                                     b_num = int(r["Baris_Sheet"])
@@ -818,8 +1481,6 @@ if is_valid_user:
                                                 args=(filter_key, b_num, w_key, LABEL_TO_CODE),
                                                 label_visibility="collapsed"
                                             )
-
-                            # TAMPILAN 2: MODE TABEL CEKLIS (UNTUK LAYAR PC/LAPTOP)
                             else:
                                 rows_display = []
                                 for _, r in df_page.iterrows():
@@ -906,7 +1567,6 @@ if is_valid_user:
                                     except Exception as e:
                                         st.error(f"Koneksi error: {e}")
 
-                        # KOTAK AUTO-REKAP WHATSAPP SIAP COPY 1X KLIK
                         live_wa_text = build_wa_recap(
                             pilih_tgl_cal, pilih_zona, user_nama, user_nik,
                             df_filtered, st.session_state[filter_key], box_c, REASON_MAP
@@ -918,7 +1578,7 @@ if is_valid_user:
                 with tab_grafik:
                     render_grafik_damage(df_damage)
             else:
-                st.info("ℹ️ Mode Lihat Grafik (Input Reason khusus NIK Pengawas/Leader berawalan angka 9).")
+                st.info("ℹ️ Mode Lihat Grafik 3D (Input Reason khusus NIK Pengawas/Leader berawalan angka 9).")
                 render_grafik_damage(df_damage)
 
     # =========================================================================
@@ -930,9 +1590,9 @@ if is_valid_user:
             welcome_text = (
                 "👋 **Selamat Datang di DC Marunda AI!**\n\n"
                 "Silakan pilih menu layanan di atas:\n"
-                "- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, KPI, T-Code, Analisa Damage (Total Box & Brand tertinggi per bulan), atau **Cek Insentif Pribadi** *(Wajib login pakai NIK sendiri & sebutkan Kata Kunci pribadi Anda)*.\n"
+                "- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, KPI, T-Code, Analisa Damage (Total Value Bulanan & Brand tertinggi), atau **Cek Insentif Pribadi** *(Wajib login pakai NIK sendiri & sebutkan Kata Kunci pribadi Anda)*.\n"
                 "- **💬 Obrolan di Luar Operasional**: Curhat, tanya rumus Excel, atau obrolan santai.\n"
-                "- **⚠️ Laporan Warehouse Damage**: Kartu Tap 5 Warna ramah HP (khusus NIK kepala 9), Auto-Rekap WA & Grafik Analisa."
+                "- **⚠️ Laporan Warehouse Damage**: Kartu Tap 5 Warna ramah HP (khusus NIK kepala 9), Auto-Rekap WA & Grafik Analisa 3D."
             )
             st.session_state.messages.append({"role": "assistant", "content": welcome_text})
 
@@ -958,9 +1618,9 @@ if is_valid_user:
                         + "Pengguna yang sedang login saat ini: " + str(user_nama) + " (NIK: " + str(user_nik) + ").\n\n"
                         + "ATURAN KETAT (MODE OPERASIONAL & KEAMANAN):\n"
                         + "1. KEAMANAN INSENTIF & PRIVASI NIK: Ikuti hasil verifikasi di [DATA TABEL OPERASIONAL DC MARUNDA]. Jika status TERKUNCI, tolak menampilkan insentif dan minta pengguna menyebutkan Kata Kunci pribadinya terlebih dahulu. Jika pengguna menanyakan insentif atau kata kunci milik NIK/orang lain, TOLAK dengan tegas!\n"
-                        + "2. SATUAN DAMAGE ADALAH TOTAL BOX: Saat menjawab pertanyaan seputar warehouse damage, gunakan angka kolom 'Total Box' (bukan kolom Qty mentah yang bercampur PCS dan BOX). Sampaikan juga brand paling tinggi/mahal jika ditanya.\n"
+                        + "2. SATUAN DAMAGE ADALAH TOTAL BOX: Saat menjawab pertanyaan seputar warehouse damage, gunakan angka kolom 'Total Box' dan sampaikan Total Value Bulanan serta Brand tertinggi jika ditanya.\n"
                         + "3. JAWAB HANYA DARI DATA TERLAMPIR: Gunakan HANYA data dari [DATA TABEL OPERASIONAL DC MARUNDA]. Jangan mengarang jawaban.\n"
-                        + "4. DILARANG MEMBUAT GAMBAR/LINK PALSU: Jangan pernah menulis sintaks gambar ![...](...) atau link URL eksternal. Arahkan ke tab 'Grafik & Analisa Eksekutif' untuk melihat grafik visual.\n"
+                        + "4. DILARANG MEMBUAT GAMBAR/LINK PALSU: Jangan pernah menulis sintaks gambar ![...](...) atau link URL eksternal. Arahkan ke tab 'Grafik & Analisa Eksekutif' untuk melihat grafik 3D.\n"
                         + "5. FORMAT TABEL RAPI: Gunakan tabel Markdown (`| Kolom | Kolom |`) atau poin-poin bersih, jangan dipisah koma.\n"
                         + "6. TANPA SAPAAN BERULANG: Langsung jawab inti pertanyaan tanpa mengucapkan 'Salam kenal' atau 'Halo'.\n\n"
                         + "[DATA TABEL OPERASIONAL DC MARUNDA]:\n" + str(context_data)
