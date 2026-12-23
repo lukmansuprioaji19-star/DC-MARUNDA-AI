@@ -88,17 +88,14 @@ def validate_and_get_user(sheet_id, nik_input):
     return False, None
 
 def clean_rupiah_series(series):
-    # Bersihkan 'Rp', titik ribuan, dll menjadi angka bulat positif
     cleaned = series.fillna("0").astype(str).str.replace(r'[^0-9]', '', regex=True)
     return pd.to_numeric(cleaned, errors='coerce').fillna(0).abs()
 
 def clean_decimal_series(series):
-    # Mendukung angka desimal koma (0,1666) maupun titik (0.1666) dari kolom Total Box
     def parse_val(val):
         s = str(val).strip()
         if not s or s.lower() in ["nan", "none", "-"]:
             return 0.0
-        # Jika ada koma dan titik bersamaan, hapus titik ribuan lalu ganti koma jadi titik
         if "," in s and "." in s:
             s = s.replace(".", "").replace(",", ".")
         elif "," in s:
@@ -113,13 +110,11 @@ def format_rupiah(val):
     return f"Rp {int(round(val)):,}".replace(",", ".")
 
 def format_box(val):
-    # Format 2 desimal yang bersih (misal 44.39 atau 19)
     if val == int(val):
         return f"{int(val):,}".replace(",", ".")
     return f"{val:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 def get_box_col_name(df):
-    # Cari kolom 'Total Box' (Kolom M), jika tidak ada fallback ke 'Qty'
     return next((c for c in df.columns if "total box" in c.lower()), "Qty" if "Qty" in df.columns else None)
 
 def get_damage_analytics_context(sheet_id):
@@ -139,7 +134,6 @@ def get_damage_analytics_context(sheet_id):
         f"Total Nilai Rupiah: {format_rupiah(df_calc['Harga_Num'].sum())}"
     )
     
-    # Rekap per Bulan + Brand Paling Tinggi Setiap Bulannya
     if "Bulan" in df_calc.columns:
         rekap_bulan = df_calc.groupby("Bulan", dropna=False).agg(Total_Box=("Box_Num", "sum"), Total_Nilai=("Harga_Num", "sum")).reset_index()
         rekap_bulan["Total_Box"] = rekap_bulan["Total_Box"].apply(format_box) + " Box"
@@ -409,7 +403,7 @@ if is_valid_user:
     st.markdown("---")
 
     # =========================================================================
-    # MODE 3: LAPORAN WAREHOUSE DAMAGE (TOTAL BOX + FILTER RENTANG TANGGAL)
+    # MODE 3: LAPORAN WAREHOUSE DAMAGE (5 KODE WARNA CEKLIS + GRAFIK ANALISA)
     # =========================================================================
     if mode_pilihan == "⚠️ Laporan Warehouse Damage":
         col_title, col_ref = st.columns([4, 1])
@@ -418,6 +412,9 @@ if is_valid_user:
         with col_ref:
             if st.button("🔄 Refresh"):
                 st.cache_data.clear()
+                for k in list(st.session_state.keys()):
+                    if k.startswith("dmg_") or k.startswith("ver_dmg_"):
+                        del st.session_state[k]
                 st.rerun()
 
         df_damage = load_sheet_df(SHEET_ID, "Warehouse Damage")
@@ -439,7 +436,6 @@ if is_valid_user:
                 df_chart["Parsed_Date"] = parse_sheet_dates(df_chart)
                 valid_dates = df_chart["Parsed_Date"].dropna()
                 
-                # Default rentang tanggal dari tanggal awal data s/d hari ini (atau tanggal data terbaru)
                 min_dt = valid_dates.min() if not valid_dates.empty else wib_now
                 max_dt = max(valid_dates.max(), wib_now) if not valid_dates.empty else wib_now
                 
@@ -461,12 +457,10 @@ if is_valid_user:
                 df_chart["Box_Num"] = clean_decimal_series(df_chart[box_col]) if box_col else 0.0
                 df_chart["Harga_Num"] = clean_rupiah_series(df_chart["Harga"]) if "Harga" in df_chart.columns else 0
                 
-                # Metrik Utama (Total Box & Total Rupiah)
                 m1, m2 = st.columns(2)
                 m1.metric("Total Damage (Box)", f"{format_box(df_chart['Box_Num'].sum())} Box")
                 m2.metric("Total Nilai Damage", format_rupiah(df_chart['Harga_Num'].sum()))
                 
-                # Highlight Otomatis: Brand Paling Mahal & Paling Banyak pada Rentang Tanggal Terpilih
                 if "Brand" in df_chart.columns:
                     df_b_clean = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")]
                     if not df_b_clean.empty:
@@ -480,7 +474,6 @@ if is_valid_user:
 
                 st.markdown("---")
                 
-                # Tabel Peringkat Brand Tertinggi Setiap Bulannya
                 if "Bulan" in df_chart.columns and "Brand" in df_chart.columns:
                     st.markdown("**🏆 Brand Paling Tinggi Setiap Bulannya**")
                     monthly_top = []
@@ -515,7 +508,7 @@ if is_valid_user:
                 if "Zona" in df_chart.columns:
                     df_zona = df_chart[df_chart["Zona"].notna() & (df_chart["Zona"].astype(str).str.strip() != "")]
                     chart_zona = df_zona.groupby("Zona", as_index=False)["Box_Num"].sum()
-                    chart_zona = chart_zona[chart_zona["Box_Num"] > 0]
+                    chart_zona = chart_zona[chart_zona["Qty_Num" if "Qty_Num" in chart_zona else "Box_Num"] > 0]
                     st.bar_chart(chart_zona.set_index("Zona")["Box_Num"])
 
             if is_pengawas_9:
@@ -546,64 +539,169 @@ if is_valid_user:
                         if "Desc" in df_filtered.columns:
                             df_filtered = df_filtered.sort_values(by="Desc", ascending=True)
                         
-                        row_mapping = df_filtered["Baris_Sheet"].tolist()
-                        st.caption(f"Total **{len(df_filtered)}** item. Pilih **Reason** lalu klik Simpan:")
-                        
-                        opsi_reason = ["", "Inbound", "SKR", "Outbound", "Handling", "Hama"]
-                        if "Reason" not in df_filtered.columns:
-                            df_filtered["Reason"] = ""
-                        df_filtered["Reason"] = df_filtered["Reason"].fillna("").astype(str).str.strip()
-                        for r_val in df_filtered["Reason"].unique():
-                            if r_val and r_val not in opsi_reason:
-                                opsi_reason.append(r_val)
-                        
-                        # Tampilkan MID, Qty, Uom, Total Box, Harga, Reason
+                        row_mapping = [int(x) for x in df_filtered["Baris_Sheet"].tolist()]
                         box_c = get_box_col_name(df_filtered)
-                        display_cols = ["MID", "Qty", "Uom"]
-                        if box_c and box_c not in display_cols:
-                            display_cols.append(box_c)
-                        display_cols.extend(["Harga", "Reason"])
                         
-                        avail_cols = [c for c in display_cols if c in df_filtered.columns]
-                        df_to_edit = df_filtered[avail_cols].reset_index(drop=True)
+                        filter_key = f"dmg_{pilih_tgl_cal}_{pilih_zona}"
+                        ver_key = f"ver_{filter_key}"
                         
-                        # Rapikan angka Total Box agar tidak kepanjangan desimalnya di layar HP
-                        if box_c and box_c in df_to_edit.columns:
-                            df_to_edit[box_c] = clean_decimal_series(df_to_edit[box_c]).apply(format_box)
-                        
-                        col_cfg = {
-                            "MID": st.column_config.TextColumn("MID", disabled=True),
-                            "Qty": st.column_config.TextColumn("Qty", disabled=True),
-                            "Uom": st.column_config.TextColumn("Uom", disabled=True),
-                            "Harga": st.column_config.TextColumn("Harga", disabled=True),
-                            "Reason": st.column_config.SelectboxColumn(
-                                "Reason",
-                                options=opsi_reason,
-                                required=False
-                            )
+                        REASON_MAP = {
+                            "INB": "Inbound",
+                            "HAN": "Handling",
+                            "OUT": "Outbound",
+                            "HAM": "Hama",
+                            "SKR": "SKR"
                         }
-                        if box_c:
-                            col_cfg[box_c] = st.column_config.TextColumn("Box", disabled=True)
+                        REVERSE_MAP = {v.lower(): k for k, v in REASON_MAP.items()}
+                        
+                        if filter_key not in st.session_state:
+                            init_reasons = {}
+                            for _, r in df_filtered.iterrows():
+                                r_sheet = str(r.get("Reason", "")).strip().lower()
+                                init_reasons[int(r["Baris_Sheet"])] = REVERSE_MAP.get(r_sheet, "")
+                            st.session_state[filter_key] = init_reasons
+                        
+                        if ver_key not in st.session_state:
+                            st.session_state[ver_key] = 0
+                        
+                        current_reasons = st.session_state[filter_key]
+                        terisi_count = sum(1 for b in row_mapping if current_reasons.get(b, "") != "")
+                        
+                        # Jembatan Visual 5 Kode Warna
+                        st.markdown(
+                            "🔴 **INB** = Inbound &nbsp;|&nbsp; 🔵 **HAN** = Handling &nbsp;|&nbsp; "
+                            "🟡 **OUT** = Outbound &nbsp;|&nbsp; 🟢 **HAM** = Hama &nbsp;|&nbsp; ⚪ **SKR** = SKR"
+                        )
+                        st.caption(f"Progress Input: **{terisi_count} / {len(row_mapping)}** item terisi. Centang kotak warna di bawah:")
+                        
+                        rows_display = []
+                        for _, r in df_filtered.iterrows():
+                            b_num = int(r["Baris_Sheet"])
+                            sel = current_reasons.get(b_num, "")
+                            box_val = format_box(clean_decimal_series(pd.Series([r[box_c]])).iloc[0]) if box_c and box_c in r else "-"
+                            rows_display.append({
+                                "MID": str(r.get("MID", "")),
+                                "Qty": str(r.get("Qty", "")),
+                                "Uom": str(r.get("Uom", "")),
+                                "Box": box_val,
+                                "Harga": str(r.get("Harga", "")),
+                                "🔴INB": (sel == "INB"),
+                                "🔵HAN": (sel == "HAN"),
+                                "🟡OUT": (sel == "OUT"),
+                                "🟢HAM": (sel == "HAM"),
+                                "⚪SKR": (sel == "SKR"),
+                            })
+                        
+                        df_to_edit = pd.DataFrame(rows_display)
                         
                         edited_df = st.data_editor(
                             df_to_edit,
-                            column_config=col_cfg,
+                            column_config={
+                                "MID": st.column_config.TextColumn("MID", disabled=True, width="small"),
+                                "Qty": st.column_config.TextColumn("Qty", disabled=True, width="small"),
+                                "Uom": st.column_config.TextColumn("Uom", disabled=True, width="small"),
+                                "Box": st.column_config.TextColumn("Box", disabled=True, width="small"),
+                                "Harga": st.column_config.TextColumn("Harga", disabled=True, width="small"),
+                                "🔴INB": st.column_config.CheckboxColumn("🔴INB", default=False, width="small"),
+                                "🔵HAN": st.column_config.CheckboxColumn("🔵HAN", default=False, width="small"),
+                                "🟡OUT": st.column_config.CheckboxColumn("🟡OUT", default=False, width="small"),
+                                "🟢HAM": st.column_config.CheckboxColumn("🟢HAM", default=False, width="small"),
+                                "⚪SKR": st.column_config.CheckboxColumn("⚪SKR", default=False, width="small"),
+                            },
                             hide_index=True,
-                            use_container_width=True
+                            use_container_width=True,
+                            key=f"editor_{filter_key}_{st.session_state[ver_key]}"
                         )
                         
-                        if st.button("💾 Simpan Reason", type="primary", use_container_width=True):
+                        # Pastikan hanya 1 ceklis aktif per baris (radio-checkbox behavior)
+                        need_refresh_editor = False
+                        new_reasons = dict(current_reasons)
+                        col_pairs = [
+                            ("INB", "🔴INB"),
+                            ("HAN", "🔵HAN"),
+                            ("OUT", "🟡OUT"),
+                            ("HAM", "🟢HAM"),
+                            ("SKR", "⚪SKR"),
+                        ]
+                        
+                        for idx, row in edited_df.iterrows():
+                            b_num = row_mapping[idx]
+                            prev_sel = current_reasons.get(b_num, "")
+                            picked = [code for code, col_name in col_pairs if bool(row[col_name])]
+                            
+                            if len(picked) == 1:
+                                new_reasons[b_num] = picked[0]
+                            elif len(picked) > 1:
+                                diff = [c for c in picked if c != prev_sel]
+                                new_reasons[b_num] = diff[0] if diff else picked[-1]
+                                need_refresh_editor = True
+                            else:
+                                new_reasons[b_num] = ""
+                                
+                        st.session_state[filter_key] = new_reasons
+                        if need_refresh_editor:
+                            st.session_state[ver_key] += 1
+                            st.rerun()
+                        
+                        # TOMBOL BANTU CEPAT (TARIK CEKLIS KE BAWAH & ISI WARNA)
+                        c_act1, c_act2 = st.columns([3, 1])
+                        with c_act1:
+                            if st.button("⏬ Tarik Ceklis ke Bawah (Ikuti Ceklis Atasnya)", use_container_width=True):
+                                last_code = ""
+                                for b_num in row_mapping:
+                                    c_val = st.session_state[filter_key].get(b_num, "")
+                                    if c_val:
+                                        last_code = c_val
+                                    elif last_code:
+                                        st.session_state[filter_key][b_num] = last_code
+                                st.session_state[ver_key] += 1
+                                st.rerun()
+                        with c_act2:
+                            if st.button("🗑️ Reset", use_container_width=True):
+                                for b_num in row_mapping:
+                                    st.session_state[filter_key][b_num] = ""
+                                st.session_state[ver_key] += 1
+                                st.rerun()
+                        
+                        st.caption("Atau klik tombol warna di bawah untuk mengisi semua baris yang masih kosong:")
+                        tb1, tb2, tb3, tb4, tb5 = st.columns(5)
+                        
+                        def apply_color_bulk(code):
+                            has_empty = any(st.session_state[filter_key].get(b, "") == "" for b in row_mapping)
+                            for b_num in row_mapping:
+                                if has_empty:
+                                    if st.session_state[filter_key].get(b_num, "") == "":
+                                        st.session_state[filter_key][b_num] = code
+                                else:
+                                    st.session_state[filter_key][b_num] = code
+                            st.session_state[ver_key] += 1
+                            st.rerun()
+                        
+                        if tb1.button("🔴 INB", use_container_width=True):
+                            apply_color_bulk("INB")
+                        if tb2.button("🔵 HAN", use_container_width=True):
+                            apply_color_bulk("HAN")
+                        if tb3.button("🟡 OUT", use_container_width=True):
+                            apply_color_bulk("OUT")
+                        if tb4.button("🟢 HAM", use_container_width=True):
+                            apply_color_bulk("HAM")
+                        if tb5.button("⚪ SKR", use_container_width=True):
+                            apply_color_bulk("SKR")
+                        
+                        st.markdown("")
+                        if st.button("💾 Simpan Reason ke Google Sheet", type="primary", use_container_width=True):
                             if not LOG_WEBHOOK_URL:
                                 st.error("LOG_WEBHOOK_URL belum disetting di Secrets!")
                             else:
                                 updates_list = []
-                                for idx, row in edited_df.iterrows():
+                                for b_num in row_mapping:
+                                    code = st.session_state[filter_key].get(b_num, "")
                                     updates_list.append({
-                                        "row_num": int(row_mapping[idx]),
-                                        "reason": str(row["Reason"]).strip()
+                                        "row_num": int(b_num),
+                                        "reason": REASON_MAP.get(code, "")
                                     })
                                 
-                                with st.spinner("Menyimpan..."):
+                                with st.spinner("Menyimpan ke Google Sheet..."):
                                     try:
                                         resp = requests.post(
                                             LOG_WEBHOOK_URL.strip(),
@@ -611,7 +709,7 @@ if is_valid_user:
                                             timeout=10
                                         )
                                         if "SUCCESS" in resp.text:
-                                            st.success("✅ Tersimpan ke Google Sheet!")
+                                            st.success("✅ Tersimpan! Data Reason berhasil diperbarui ke Google Sheet.")
                                             st.cache_data.clear()
                                         else:
                                             st.error(f"Gagal menyimpan: {resp.text}")
@@ -635,7 +733,7 @@ if is_valid_user:
                 "Silakan pilih menu layanan di atas:\n"
                 "- **📦 Tanya Operasional**: Cek MID, Jadwal Kerja, KPI, T-Code, Analisa Damage (Total Box & Brand tertinggi per bulan), atau **Cek Insentif Pribadi** *(Wajib login pakai NIK sendiri & sebutkan Kata Kunci pribadi Anda)*.\n"
                 "- **💬 Obrolan di Luar Operasional**: Curhat, tanya rumus Excel, atau obrolan santai.\n"
-                "- **⚠️ Laporan Warehouse Damage**: Input Reason (khusus NIK kepala 9) & Grafik Analisa."
+                "- **⚠️ Laporan Warehouse Damage**: Input Ceklis 5 Warna (khusus NIK kepala 9) & Grafik Analisa."
             )
             st.session_state.messages.append({"role": "assistant", "content": welcome_text})
 
