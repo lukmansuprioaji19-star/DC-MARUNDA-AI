@@ -20,10 +20,7 @@ st.set_page_config(
     layout="centered"
 )
 
-# 2. Daftar Tab Operasional Inti
-# TIPS TAMBAH TABEL BARU TANPA UBAH KODE:
-# Cukup buat tab bernama 'DAFTAR_TABEL' di Google Sheet dengan kolom A berjudul 'Nama Tab',
-# lalu isi nama-nama tab baru di bawahnya. Sistem otomatis mendeteksi & membacanya!
+# 2. Daftar Tab Operasional Inti & Deskripsi Bawaan
 CORE_OPERATIONAL_TABS = [
     "MID",
     "IDENTITAS",
@@ -32,7 +29,14 @@ CORE_OPERATIONAL_TABS = [
     "T-CODE",
 ]
 
-# Tab yang dikunci khusus (tidak boleh bocor ke pencarian umum)
+DEFAULT_TAB_DESCRIPTIONS = {
+    "mid": "Master barang, kode MID, deskripsi produk, MG2, PCS INBOX, isi dalam box, Shelf Life, batas 75% Terima MT, ED / expired",
+    "identitas": "Biodata karyawan, NIK, nama, job/jabatan, jadwal masuk shift, tempat tanggal lahir, ulang tahun, alamat, no HP, email, BPJS, KTP",
+    "kpi": "Indikator performa gudang DC Marunda, target dan realisasi KPI, WHU, OFR",
+    "pencapaian": "Produktivitas karyawan mingguan, Week 1 sampai Week 5 average Qty BOX",
+    "t-code": "Panduan transaksi SAP Fiori, Tcode, langkah Cycle Count, Reservasi, Picking Marketing, Wavepick, Running SPKB, Adjustment",
+}
+
 RESTRICTED_TABS_LOWER = {
     "insentif",
     "data bi insentif",
@@ -41,7 +45,7 @@ RESTRICTED_TABS_LOWER = {
     "daftar_tabel",
 }
 
-# 3. Inject CSS Sticky Header/Menu Bar & Branding PWA
+# 3. Inject CSS Executive Soft Light & Sticky Top Bar
 st.markdown(
     """
     <head>
@@ -53,24 +57,35 @@ st.markdown(
         <link rel='shortcut icon' href='logo.png'>
     </head>
     <style>
-        /* Pastikan top bar Streamlit tidak tembus pandang saat konten di-scroll */
+        /* Header bawaan Streamlit bersih menyatu */
         header[data-testid="stHeader"] {
-            background-color: var(--background-color, #0e1117) !important;
+            background-color: rgba(255, 255, 255, 0.95) !important;
+            backdrop-filter: blur(6px);
+            border-bottom: 1px solid #e2e8f0;
             z-index: 999 !important;
         }
-        /* Freeze / Sticky Bar untuk Header & Menu Layanan */
+        /* Freeze / Sticky Bar Executive White dengan Aksen Merah Marunda */
         div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) {
             position: sticky !important;
             top: 2.85rem !important;
             z-index: 990 !important;
-            background-color: var(--background-color, #0e1117) !important;
-            padding-top: 0.35rem !important;
-            padding-bottom: 0.55rem !important;
-            margin-bottom: 0.4rem !important;
-            border-bottom: 1px solid rgba(148, 163, 184, 0.25) !important;
-            box-shadow: 0 10px 20px -10px rgba(0, 0, 0, 0.8) !important;
+            background: #ffffff !important;
+            color: #0f172a !important;
+            padding: 0.55rem 0.85rem 0.6rem 0.85rem !important;
+            margin-bottom: 0.65rem !important;
+            border-radius: 0 0 14px 14px !important;
+            border: 1px solid #e2e8f0 !important;
+            border-top: 3px solid #c8102e !important;
+            box-shadow: 0 8px 20px -8px rgba(15, 23, 42, 0.12) !important;
         }
-        /* Sembunyikan tinggi elemen penanda anchor sticky */
+        /* Pastikan seluruh teks radio menu di dalam Sticky Bar tajam di semua perangkat */
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) label,
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) p,
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) span {
+            color: #1e293b !important;
+            font-weight: 600 !important;
+        }
+        /* Sembunyikan tinggi elemen anchor sticky */
         div[data-testid="stElementContainer"]:has(#dc-sticky-start),
         div[data-testid="stElementContainer"]:has(#dc-sticky-end),
         div.element-container:has(#dc-sticky-start),
@@ -81,32 +96,61 @@ st.markdown(
             padding: 0px !important;
             overflow: hidden !important;
         }
-        /* Baris Judul Ringkas (Tetap Sejajar di HP & PC) */
+        /* Branding Baris Atas */
+        .dc-top-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 6px;
+            flex-wrap: wrap;
+        }
         .dc-top-brand {
             display: flex;
             align-items: center;
-            gap: 12px;
-            margin-bottom: 6px;
+            gap: 10px;
         }
         .dc-top-brand img {
-            width: 42px;
-            height: 42px;
-            border-radius: 9px;
+            width: 40px;
+            height: 40px;
+            border-radius: 8px;
             object-fit: contain;
             background: #ffffff;
+            border: 1px solid #e2e8f0;
             padding: 2px;
             flex-shrink: 0;
         }
         .dc-top-brand-title {
-            font-size: 1.45rem;
+            font-size: 1.35rem;
             font-weight: 800;
             margin: 0;
-            line-height: 1.2;
-            color: var(--text-color, #f8fafc);
+            line-height: 1.15;
+            color: #0f172a !important;
+            letter-spacing: -0.01em;
         }
-        /* Rapatkan jarak radio menu di dalam sticky bar */
-        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) div[data-testid="stRadio"] > div {
-            gap: 0.45rem !important;
+        .dc-top-sub {
+            font-size: 0.73rem;
+            color: #64748b !important;
+            font-weight: 500;
+            margin-top: 1px;
+        }
+        .dc-role-badge {
+            background: #f8fafc;
+            border: 1px solid #cbd5e1;
+            color: #0f172a !important;
+            font-size: 0.74rem;
+            font-weight: 600;
+            padding: 4px 10px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }
+        /* Kartu Metrik Lebih Tegas untuk Presentasi */
+        div[data-testid="stMetric"] {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 10px 14px;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
         }
     </style>
     """,
@@ -150,12 +194,14 @@ MONTH_MAP_ID = {
 }
 
 # =========================================================================
-# ENGINE PEMBACA GOOGLE SHEET ANTI-GAGAL (TIDAK PERNAH CACHE DATA ERROR)
+# ENGINE PEMBACA GOOGLE SHEET PINTAR (AUTO-KOREKSI HURUF BESAR/KECIL TAB)
 # =========================================================================
-@st.cache_data(ttl=90, show_spinner=False)
-def _fetch_sheet_from_google(sheet_id, tab_name):
-    encoded_tab = quote(str(tab_name).strip())
-    url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&sheet={encoded_tab}"
+def _download_csv_tab(sheet_id, tab_name=None):
+    if tab_name:
+        encoded_tab = quote(str(tab_name).strip())
+        url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&sheet={encoded_tab}"
+    else:
+        url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv"
     resp = requests.get(url, timeout=12)
     if resp.status_code != 200:
         raise RuntimeError(f"HTTP {resp.status_code}")
@@ -165,9 +211,50 @@ def _fetch_sheet_from_google(sheet_id, tab_name):
     df = pd.read_csv(io.StringIO(resp.text), dtype=str)
     df = df.dropna(how="all")
     df.columns = [str(col).strip() for col in df.columns]
-    # Buang kolom kosong 'Unnamed: ...' jika seluruh isinya kosong
     valid_cols = [c for c in df.columns if not (c.lower().startswith("unnamed:") and df[c].isna().all())]
     return df[valid_cols].reset_index(drop=True)
+
+@st.cache_data(ttl=90, show_spinner=False)
+def _get_first_tab_df(sheet_id):
+    return _download_csv_tab(sheet_id, None)
+
+def _is_fallback_to_first_tab(df_candidate, first_df, requested_name):
+    if df_candidate.empty or first_df.empty:
+        return False
+    if list(df_candidate.columns) != list(first_df.columns):
+        return False
+    if not df_candidate.head(2).equals(first_df.head(2)):
+        return False
+
+    req_low = str(requested_name).strip().lower()
+    first_col0 = first_df.columns[0].lower()
+    # Kenali identitas asli tab paling kiri (DAFTAR_TABEL atau MID)
+    if any(k in first_col0 for k in ["nama tab", "nama sheet", "nama tabel"]) and req_low == "daftar_tabel":
+        return False
+    if first_col0 == "mid" and req_low == "mid":
+        return False
+    return True
+
+@st.cache_data(ttl=90, show_spinner=False)
+def _fetch_sheet_from_google(sheet_id, tab_name):
+    raw_name = str(tab_name).strip()
+    first_df = _get_first_tab_df(sheet_id)
+
+    # Susun kandidat penulisan huruf besar/kecil agar tahan typo kapitalisasi di DAFTAR_TABEL
+    smart_cap = " ".join(w.upper() if len(w) <= 3 else w.capitalize() for w in raw_name.split())
+    candidates = list(dict.fromkeys([
+        raw_name,
+        raw_name.upper(),
+        raw_name.title(),
+        smart_cap,
+    ]))
+
+    for cand in candidates:
+        df = _download_csv_tab(sheet_id, cand)
+        if not _is_fallback_to_first_tab(df, first_df, cand):
+            return df
+
+    return pd.DataFrame()
 
 def load_sheet_df(sheet_id, tab_name):
     backup_key = f"_backup_df_{str(tab_name).strip().lower()}"
@@ -181,22 +268,47 @@ def load_sheet_df(sheet_id, tab_name):
             return st.session_state[backup_key]
         return pd.DataFrame()
 
-def get_active_operational_tabs(sheet_id):
+def get_operational_registry(sheet_id):
+    """Mengembalikan daftar tab operasional aktif beserta kamus keterangan dari DAFTAR_TABEL."""
     tabs = list(CORE_OPERATIONAL_TABS)
-    existing_lower = {t.lower() for t in tabs}
+    canonical_map = {t.lower(): t for t in tabs}
+    descriptions = dict(DEFAULT_TAB_DESCRIPTIONS)
+    extra_damage_keywords = set()
 
-    # Cek apakah ada tab 'DAFTAR_TABEL' di Google Sheet untuk ekspansi otomatis
     df_reg = load_sheet_df(sheet_id, "DAFTAR_TABEL")
     if not df_reg.empty:
         first_col_lower = df_reg.columns[0].lower()
-        # Pastikan bukan fallback gviz ke tab pertama (MID)
         if any(k in first_col_lower for k in ["tab", "sheet", "tabel", "nama"]):
-            for raw_name in df_reg.iloc[:, 0].dropna().astype(str):
-                t_clean = raw_name.strip()
-                if t_clean and t_clean.lower() not in existing_lower and t_clean.lower() not in RESTRICTED_TABS_LOWER:
-                    tabs.append(t_clean)
-                    existing_lower.add(t_clean.lower())
-    return tabs
+            has_desc_col = len(df_reg.columns) > 1
+            for _, row in df_reg.iterrows():
+                raw_t = str(row.iloc[0]).strip() if pd.notna(row.iloc[0]) else ""
+                if not raw_t or raw_t.lower() == "nan":
+                    continue
+                raw_desc = str(row.iloc[1]).strip() if (has_desc_col and pd.notna(row.iloc[1])) else ""
+                if raw_desc.lower() == "nan":
+                    raw_desc = ""
+
+                t_low = raw_t.lower()
+                # Jika user menulis keterangan tambahan untuk Warehouse Damage di DAFTAR_TABEL
+                if t_low == "warehouse damage":
+                    for kw in re.findall(r'[a-z0-9]{2,}', raw_desc.lower()):
+                        if kw not in {"tentang", "atau", "dan", "buat", "tanya", "soal"}:
+                            extra_damage_keywords.add(kw)
+                    continue
+
+                if t_low in RESTRICTED_TABS_LOWER:
+                    continue
+
+                if t_low in canonical_map:
+                    if raw_desc:
+                        descriptions[t_low] = descriptions.get(t_low, "") + " | " + raw_desc
+                else:
+                    tabs.append(raw_t)
+                    canonical_map[t_low] = raw_t
+                    if raw_desc:
+                        descriptions[t_low] = raw_desc
+
+    return tabs, descriptions, extra_damage_keywords
 
 def df_to_clean_table(df):
     if df.empty:
@@ -293,12 +405,12 @@ def get_box_col_name(df):
     return next((c for c in df.columns if "total box" in c.lower()), "Qty" if "Qty" in df.columns else None)
 
 # =========================================================================
-# ENGINE VISUALISASI GRAFIK 3D INTERAKTIF
+# ENGINE VISUALISASI GRAFIK 3D EXECUTIVE LIGHT (PPT & MEETING READY)
 # =========================================================================
 def adjust_hex_color(hex_str, factor):
     h = str(hex_str).lstrip("#")
     if len(h) != 6:
-        return "#38bdf8"
+        return "#2563eb"
     r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
     if factor > 1.0:
         t = min(1.0, factor - 1.0)
@@ -358,20 +470,21 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
     grid_list = []
     bars_list = []
 
+    # Panggung 3D Terang Bersih (Gaya SAP Fiori / PowerBI)
     wall_back = (
         f'<polygon points="{left_pad + dx},{top_pad - dy} {left_pad + plot_w + dx},{top_pad - dy} '
         f'{left_pad + plot_w + dx},{base_y - dy} {left_pad + dx},{base_y - dy}" '
-        f'fill="rgba(30,41,59,0.28)" />'
+        f'fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" />'
     )
     wall_left = (
         f'<polygon points="{left_pad},{top_pad} {left_pad + dx},{top_pad - dy} '
         f'{left_pad + dx},{base_y - dy} {left_pad},{base_y}" '
-        f'fill="rgba(15,23,42,0.45)" />'
+        f'fill="#f1f5f9" stroke="#e2e8f0" stroke-width="1" />'
     )
     floor_3d = (
         f'<polygon points="{left_pad},{base_y} {left_pad + dx},{base_y - dy} '
         f'{left_pad + plot_w + dx},{base_y - dy} {left_pad + plot_w},{base_y}" '
-        f'fill="rgba(51,65,85,0.45)" stroke="rgba(148,163,184,0.25)" stroke-width="1" />'
+        f'fill="#e2e8f0" stroke="#cbd5e1" stroke-width="1" />'
     )
 
     for i in range(5):
@@ -381,8 +494,8 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
         lbl_y = format_header_number(g_val, compact=True)
         grid_list.append(
             f'<polyline points="{left_pad},{gy:.1f} {left_pad + dx},{gy - dy:.1f} {left_pad + plot_w + dx},{gy - dy:.1f}" '
-            f'fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="1" />'
-            f'<text x="{left_pad - 8}" y="{gy + 4:.1f}" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="sans-serif">{html.escape(lbl_y)}</text>'
+            f'fill="none" stroke="#cbd5e1" stroke-dasharray="3,3" stroke-width="1" />'
+            f'<text x="{left_pad - 8}" y="{gy + 4:.1f}" text-anchor="end" fill="#475569" font-size="10.5" font-weight="600" font-family="sans-serif">{html.escape(lbl_y)}</text>'
         )
 
     start_x = left_pad + (plot_w - n * slot_w) / 2.0
@@ -392,10 +505,10 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
         x = start_x + idx * slot_w + (slot_w - bar_w) / 2.0
         y = base_y - h
 
-        base_col = it.get("color", "#38bdf8")
-        top_col = adjust_hex_color(base_col, 1.35)
-        bot_col = adjust_hex_color(base_col, 0.80)
-        side_col = adjust_hex_color(base_col, 0.58)
+        base_col = it.get("color", "#2563eb")
+        top_col = adjust_hex_color(base_col, 1.28)
+        bot_col = adjust_hex_color(base_col, 0.82)
+        side_col = adjust_hex_color(base_col, 0.64)
         grad_id = f"grad_{chart_id}_{idx}"
 
         defs_list.append(
@@ -409,43 +522,43 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
         safe_disp = html.escape(str(it["header_text"]), quote=True)
         safe_tip = html.escape(str(it["tooltip"]), quote=True)
 
-        front_rect = f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{h:.1f}" fill="url(#{grad_id})" />'
+        front_rect = f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{h:.1f}" fill="url(#{grad_id})" stroke="rgba(15,23,42,0.12)" stroke-width="0.6" />'
         top_face = (
             f'<polygon points="{x:.1f},{y:.1f} {x + dx:.1f},{y - dy:.1f} '
-            f'{x + bar_w + dx:.1f},{y - dy:.1f} {x + bar_w:.1f},{y:.1f}" fill="{top_col}" />'
+            f'{x + bar_w + dx:.1f},{y - dy:.1f} {x + bar_w:.1f},{y:.1f}" fill="{top_col}" stroke="rgba(15,23,42,0.12)" stroke-width="0.6" />'
         )
         side_face = (
             f'<polygon points="{x + bar_w:.1f},{y:.1f} {x + bar_w + dx:.1f},{y - dy:.1f} '
-            f'{x + bar_w + dx:.1f},{base_y - dy:.1f} {x + bar_w:.1f},{base_y:.1f}" fill="{side_col}" />'
+            f'{x + bar_w + dx:.1f},{base_y - dy:.1f} {x + bar_w:.1f},{base_y:.1f}" fill="{side_col}" stroke="rgba(15,23,42,0.12)" stroke-width="0.6" />'
         )
 
         hx = x + (bar_w / 2.0) + (dx * 0.55)
         hy = y - dy - 6.0
         if lbl_angle == 0:
             header_svg = (
-                f'<text x="{hx:.1f}" y="{hy:.1f}" text-anchor="middle" fill="#f8fafc" '
-                f'font-size="{val_font}" font-weight="700" font-family="sans-serif" '
-                f'style="paint-order:stroke;stroke:#0e1117;stroke-width:3px;stroke-linejoin:round;">{safe_disp}</text>'
+                f'<text x="{hx:.1f}" y="{hy:.1f}" text-anchor="middle" fill="#0f172a" '
+                f'font-size="{val_font}" font-weight="800" font-family="sans-serif" '
+                f'style="paint-order:stroke;stroke:#ffffff;stroke-width:3.5px;stroke-linejoin:round;">{safe_disp}</text>'
             )
         else:
             header_svg = (
-                f'<text x="{hx:.1f}" y="{hy:.1f}" text-anchor="start" fill="#f8fafc" '
-                f'font-size="{val_font}" font-weight="700" font-family="sans-serif" '
+                f'<text x="{hx:.1f}" y="{hy:.1f}" text-anchor="start" fill="#0f172a" '
+                f'font-size="{val_font}" font-weight="800" font-family="sans-serif" '
                 f'transform="rotate({lbl_angle} {hx:.1f} {hy:.1f})" '
-                f'style="paint-order:stroke;stroke:#0e1117;stroke-width:3px;stroke-linejoin:round;">{safe_disp}</text>'
+                f'style="paint-order:stroke;stroke:#ffffff;stroke-width:3.5px;stroke-linejoin:round;">{safe_disp}</text>'
             )
 
         lx = x + bar_w / 2.0
-        ly = base_y + 14
+        ly = base_y + 15
         if n <= 6:
             x_lbl_svg = (
-                f'<text x="{lx:.1f}" y="{ly + 6:.1f}" text-anchor="middle" fill="#e2e8f0" '
-                f'font-size="11.5" font-weight="600" font-family="sans-serif">{safe_label}</text>'
+                f'<text x="{lx:.1f}" y="{ly + 6:.1f}" text-anchor="middle" fill="#1e293b" '
+                f'font-size="11.5" font-weight="700" font-family="sans-serif">{safe_label}</text>'
             )
         else:
             x_lbl_svg = (
-                f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="end" fill="#cbd5e1" '
-                f'font-size="10.5" font-family="sans-serif" transform="rotate(-55 {lx:.1f} {ly:.1f})">{safe_label}</text>'
+                f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="end" fill="#334155" '
+                f'font-size="10.5" font-weight="600" font-family="sans-serif" transform="rotate(-55 {lx:.1f} {ly:.1f})">{safe_label}</text>'
             )
 
         bars_list.append(
@@ -466,21 +579,22 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
       }}
       .wrap3d {{
         width: 100%; overflow-x: auto; padding-bottom: 4px;
-        background: linear-gradient(180deg, rgba(30,41,59,0.35) 0%, rgba(15,23,42,0.55) 100%);
-        border: 1px solid rgba(148,163,184,0.18); border-radius: 12px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0; border-radius: 14px;
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
       }}
       .bar3d-item {{
         cursor: pointer; transition: transform 0.18s ease, filter 0.18s ease;
       }}
       .bar3d-item:hover {{
-        transform: translateY(-4px); filter: brightness(1.16);
+        transform: translateY(-4px); filter: brightness(1.08);
       }}
       .tip3d {{
         position: fixed; display: none; pointer-events: none; z-index: 9999;
-        background: rgba(15, 23, 42, 0.96); color: #f8fafc;
-        border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 8px;
+        background: rgba(15, 23, 42, 0.96); color: #ffffff;
+        border: 1px solid #38bdf8; border-radius: 8px;
         padding: 8px 11px; font-size: 12px; line-height: 1.45;
-        box-shadow: 0 8px 20px rgba(0,0,0,0.45); white-space: nowrap;
+        box-shadow: 0 8px 20px rgba(15,23,42,0.28); white-space: nowrap;
       }}
     </style>
     </head>
@@ -507,7 +621,7 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
             let left = e.clientX + 14;
             let top = e.clientY - 12;
             if (left + r.width > window.innerWidth - pad) left = e.clientX - r.width - 14;
-            if (top + r.height > window.innerHeight - pad) top = e.clientY - r.height - pad;
+            if (top + r.height > window.innerHeight - pad) top = window.innerHeight - r.height - pad;
             if (top < pad) top = pad;
             if (left < pad) left = pad;
             tip.style.left = left + 'px';
@@ -519,7 +633,7 @@ def render_3d_bar_chart(items, unit_label="Box", chart_id="bar3d"):
     </body>
     </html>
     """
-    components.html(html_code, height=415)
+    components.html(html_code, height=420)
 
 def render_3d_pie_chart(slices_data):
     if not slices_data:
@@ -551,7 +665,7 @@ def render_3d_pie_chart(slices_data):
         cur_angle = t1 + span
 
         col = s["color"]
-        side_col = adjust_hex_color(col, 0.58)
+        side_col = adjust_hex_color(col, 0.62)
         top_hi = adjust_hex_color(col, 1.18)
         grad_id = f"pgrad_{idx}"
 
@@ -590,7 +704,7 @@ def render_3d_pie_chart(slices_data):
             tops_svg.append(
                 f'<defs>{defs_grad}</defs>'
                 f'<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="url(#{grad_id})" '
-                f'stroke="#0f172a" stroke-width="1.2" class="pie-slice pie-part-{idx}" data-tip="{safe_tip}" />'
+                f'stroke="#ffffff" stroke-width="1.4" class="pie-slice pie-part-{idx}" data-tip="{safe_tip}" />'
             )
         else:
             x1, y1 = cx + rx * math.cos(t1), cy + ry * math.sin(t1)
@@ -602,7 +716,7 @@ def render_3d_pie_chart(slices_data):
             )
             tops_svg.append(
                 f'<defs>{defs_grad}</defs>'
-                f'<path d="{wedge_d}" fill="url(#{grad_id})" stroke="#0f172a" stroke-width="1.3" '
+                f'<path d="{wedge_d}" fill="url(#{grad_id})" stroke="#ffffff" stroke-width="1.5" '
                 f'class="pie-slice pie-part-{idx}" data-tip="{safe_tip}" />'
             )
 
@@ -612,8 +726,8 @@ def render_3d_pie_chart(slices_data):
             ly = cy + ry * 0.64 * math.sin(mid_a) + 4.0
             labels_svg.append(
                 f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="middle" fill="#ffffff" '
-                f'font-size="11.5" font-weight="700" font-family="sans-serif" pointer-events="none" '
-                f'style="paint-order:stroke;stroke:rgba(15,23,42,0.9);stroke-width:3.2px;stroke-linejoin:round;">'
+                f'font-size="11.5" font-weight="800" font-family="sans-serif" pointer-events="none" '
+                f'style="paint-order:stroke;stroke:rgba(15,23,42,0.85);stroke-width:3px;stroke-linejoin:round;">'
                 f'{pct:.1f}%</text>'
             )
 
@@ -626,7 +740,7 @@ def render_3d_pie_chart(slices_data):
         )
 
     row_count = (len(slices_data) + 1) // 2
-    iframe_h = 285 + row_count * 34
+    iframe_h = 290 + row_count * 35
 
     html_code = f"""
     <!DOCTYPE html>
@@ -636,59 +750,60 @@ def render_3d_pie_chart(slices_data):
       body {{
         margin: 0; padding: 0; background: transparent;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        color: #f8fafc; overflow: hidden;
+        color: #0f172a; overflow: hidden;
       }}
       .card3d {{
-        background: linear-gradient(180deg, rgba(30,41,59,0.35) 0%, rgba(15,23,42,0.58) 100%);
-        border: 1px solid rgba(148,163,184,0.18); border-radius: 12px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0; border-radius: 14px;
         padding: 10px 14px 14px 14px;
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
       }}
       .pie-slice {{
         cursor: pointer; transition: filter 0.18s ease;
       }}
       .pie-slice:hover, .active-slice {{
-        filter: brightness(1.22) drop-shadow(0 0 6px rgba(255,255,255,0.35));
+        filter: brightness(1.12) drop-shadow(0 2px 6px rgba(15,23,42,0.22));
       }}
       .leg-grid {{
         display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 6px 12px; margin-top: 4px;
+        gap: 6px 12px; margin-top: 6px;
       }}
       @media (max-width: 520px) {{
         .leg-grid {{ grid-template-columns: 1fr; }}
       }}
       .leg-item {{
         display: flex; align-items: center; gap: 7px;
-        background: rgba(15,23,42,0.55); border: 1px solid rgba(148,163,184,0.14);
-        border-radius: 7px; padding: 5px 8px; font-size: 11.5px; cursor: pointer;
+        background: #f8fafc; border: 1px solid #e2e8f0;
+        border-radius: 8px; padding: 5px 9px; font-size: 11.5px; cursor: pointer;
         transition: background 0.15s ease, border-color 0.15s ease;
       }}
       .leg-item:hover {{
-        background: rgba(51,65,85,0.65); border-color: rgba(56,189,248,0.45);
+        background: #eff6ff; border-color: #93c5fd;
       }}
       .leg-dot {{
         width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0;
       }}
       .leg-name {{
-        color: #e2e8f0; font-weight: 600; white-space: nowrap;
+        color: #0f172a; font-weight: 700; white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; flex: 1;
       }}
       .leg-val {{
-        color: #94a3b8; font-size: 11px; white-space: nowrap;
+        color: #475569; font-size: 11px; font-weight: 500; white-space: nowrap;
       }}
-      .leg-val b {{ color: #38bdf8; }}
+      .leg-val b {{ color: #c8102e; }}
       .tip3d {{
         position: fixed; display: none; pointer-events: none; z-index: 9999;
-        background: rgba(15, 23, 42, 0.96); color: #f8fafc;
-        border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 8px;
+        background: rgba(15, 23, 42, 0.96); color: #ffffff;
+        border: 1px solid #38bdf8; border-radius: 8px;
         padding: 8px 11px; font-size: 12px; line-height: 1.45;
-        box-shadow: 0 8px 20px rgba(0,0,0,0.5); white-space: nowrap;
+        box-shadow: 0 8px 20px rgba(15,23,42,0.28); white-space: nowrap;
       }}
     </style>
     </head>
     <body>
       <div class="card3d">
         <svg viewBox="0 0 {svg_w} {svg_h}" style="width:100%; max-width:440px; height:auto; display:block; margin:0 auto;">
-          <ellipse cx="{cx}" cy="{cy + depth + 10}" rx="{rx * 0.94}" ry="{ry * 0.88}" fill="rgba(0,0,0,0.38)" />
+          <ellipse cx="{cx}" cy="{cy + depth + 9}" rx="{rx * 0.93}" ry="{ry * 0.86}" fill="rgba(15,23,42,0.12)" />
           {"".join(walls_svg)}
           {"".join(tops_svg)}
           {"".join(labels_svg)}
@@ -708,7 +823,7 @@ def render_3d_pie_chart(slices_data):
           let left = e.clientX + 14;
           let top = e.clientY - 12;
           if (left + r.width > window.innerWidth - pad) left = e.clientX - r.width - 14;
-          if (top + r.height > window.innerHeight - pad) top = e.clientY - r.height - pad;
+          if (top + r.height > window.innerHeight - pad) top = window.innerHeight - r.height - pad;
           if (top < pad) top = pad;
           if (left < pad) left = pad;
           tip.style.left = left + 'px';
@@ -731,7 +846,7 @@ def render_3d_pie_chart(slices_data):
     </body>
     </html>
     """
-    components.html(html_code, height=max(460, iframe_h))
+    components.html(html_code, height=max(465, iframe_h))
 
 def build_wa_recap(tgl_obj, zona_str, pic_nama, pic_nik, df_zone, reasons_dict, box_col, reason_map):
     if df_zone.empty:
@@ -792,44 +907,38 @@ def on_card_pill_change(f_key, row_b_num, w_key, l2c):
     st.session_state[f_key][row_b_num] = l2c.get(picked_val, "") if picked_val else ""
 
 # =========================================================================
-# ENGINE PENCARIAN OPERASIONAL MULTI-TABEL UNIVERSAL (ANTI-MENGARANG)
+# ENGINE PENCARIAN OPERASIONAL MULTI-TABEL + KAMUS DAFTAR_TABEL
 # =========================================================================
 STOPWORDS_ID = {
     "apa", "apakah", "siapa", "saja", "aja", "yang", "di", "ke", "dari", "dan", "atau",
     "untuk", "buat", "pada", "dengan", "sama", "itu", "ini", "ada", "berapa", "gimana",
     "bagaimana", "tolong", "dong", "ya", "yah", "kak", "pak", "mas", "bro", "bos", "min",
     "mau", "tanya", "nanya", "cari", "cek", "lihat", "info", "data", "soal", "tentang",
-    "kasih", "tau", "tahu", "dong", "saya", "aku", "kamu", "nya", "kah", "sih", "kok",
+    "kasih", "tau", "tahu", "saya", "aku", "kamu", "nya", "kah", "sih", "kok",
     "kalau", "kalo", "misal", "adalah", "dalam", "per", "se", "isi"
 }
 
 def extract_search_features(query_str):
     q_norm = str(query_str).lower().strip()
-    # Normalisasi desimal koma ke titik pada angka (contoh: 1,5 kg -> 1.5 kg)
     q_norm = re.sub(r'(\d),(\d)', r'\1.\2', q_norm)
 
-    # Deteksi pola jam spesifik (contoh: jam 6, pukul 18:30, 06.00)
     time_regexes = []
     for m in re.finditer(r'(?:jam|pukul|masuk)\s*(\d{1,2})(?:[:.](\d{2}))?\b|\b(\d{1,2})[:.](\d{2})\b', q_norm):
         hr = int(m.group(1) if m.group(1) is not None else m.group(3))
         mn = m.group(2) if m.group(2) is not None else (m.group(4) if m.group(4) is not None else "00")
         if 0 <= hr <= 24:
-            # Regex batas angka agar 6:00 tidak nyangkut ke 16:00
             time_regexes.append(rf'(?<![0-9])0?{hr}[:.]{mn}\b')
 
-    # Deteksi pola Zona spesifik (contoh: zone a, zona e, zone bc, zone cg)
     zone_regexes = []
     for m in re.finditer(r'\bzon[ea]\s*[-_]?\s*([a-z]{1,3})\b', q_norm):
         z_code = m.group(1)
         if z_code not in {"ini", "itu", "apa"}:
             zone_regexes.append(rf'\bzon[ea]\s*[-_]?\s*{re.escape(z_code)}\b')
 
-    # Deteksi pola Week spesifik (contoh: week 1, minggu 2)
     week_tokens = []
     for m in re.finditer(r'\b(?:week|minggu)\s*(\d+)\b', q_norm):
         week_tokens.append(f"week {m.group(1)}")
 
-    # Token kata & angka (termasuk pemisahan angka+satuan seperti 650gr -> 650gr & 650)
     raw_tokens = re.findall(r'[a-z0-9]+(?:\.[0-9]+)?%?', q_norm)
     tokens = []
     for t in raw_tokens:
@@ -850,7 +959,7 @@ def extract_search_features(query_str):
         "week_tokens": week_tokens,
     }
 
-def search_single_operational_tab(df, tab_name, features):
+def search_single_operational_tab(df, tab_name, features, tab_description=""):
     if df.empty:
         return 0, ""
 
@@ -861,12 +970,10 @@ def search_single_operational_tab(df, tab_name, features):
     week_tokens = features["week_tokens"]
 
     df_work = df.copy()
-    # Bersihkan akhiran .0 pada kolom kode/ID
     for c in df_work.columns:
         if any(k in c.lower() for k in ["mid", "nik"]):
             df_work[c] = df_work[c].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
 
-    # Khusus tab seperti PENCAPAIAN yang Tanggalnya hanya tertulis di baris pertama
     if "Tanggal" in df_work.columns and len(df_work) > 3:
         non_empty_tgl = df_work["Tanggal"].dropna().astype(str).str.strip()
         non_empty_tgl = non_empty_tgl[non_empty_tgl != ""]
@@ -881,9 +988,9 @@ def search_single_operational_tab(df, tab_name, features):
         .str.replace(r'(\d),(\d)', r'\1.\2', regex=True)
     )
     col_blob = " ".join(df_work.columns).lower()
+    desc_blob = str(tab_description).lower()
     tab_lower = tab_name.lower()
 
-    # 1. Cek pencarian khusus "satu MG2 / varian sama" jika tab punya kolom MID & MG2
     mid_col = next((c for c in df_work.columns if c.lower() == "mid" or "mid" in c.lower()), None)
     mg2_col = next((c for c in df_work.columns if "mg2" in c.lower()), None)
     if mid_col and mg2_col and any(p in q_norm for p in ["mg2", "satu mg", "sama dengan"]):
@@ -901,12 +1008,11 @@ def search_single_operational_tab(df, tab_name, features):
     tab_header_bonus = 0
 
     if tab_lower in q_norm:
-        tab_header_bonus += 15
+        tab_header_bonus += 16
     for wk in week_tokens:
         if wk in col_blob:
             tab_header_bonus += 20
 
-    # 2. Pencocokan Jam Jadwal secara presisi (6:00 tidak bocor ke 16:00)
     jadwal_cols = [c for c in df_work.columns if any(k in c.lower() for k in ["jadwal", "masuk", "shift", "jam"])]
     if time_regexes and jadwal_cols:
         for rx in time_regexes:
@@ -915,19 +1021,20 @@ def search_single_operational_tab(df, tab_name, features):
                 t_cond = t_cond | df_work[jc].fillna("").astype(str).str.contains(rx, regex=True, na=False)
             scores += t_cond.astype(int) * 35
 
-    # 3. Pencocokan Zona secara presisi (Zone A tidak bocor ke semua Zone)
     if zone_regexes:
         for z_rx in zone_regexes:
             z_cond = row_blob.str.contains(z_rx, regex=True, na=False)
             scores += z_cond.astype(int) * 35
 
-    # 4. Pencocokan Exact ID (MID / NIK / Tcode / MG2) & Substring Token
     id_cols = [c for c in df_work.columns if any(k in c.lower() for k in ["mid", "nik", "tcode", "mg2"])]
     unmatched_long_tokens = []
 
     for t in tokens:
         if t in col_blob:
-            tab_header_bonus += 6
+            tab_header_bonus += 7
+        elif desc_blob and re.search(rf'\b{re.escape(t)}\b', desc_blob):
+            # Bonus dari Kolom B 'Keterangan Operasional' di DAFTAR_TABEL
+            tab_header_bonus += 9
 
         exact_id_hit = pd.Series(False, index=df_work.index)
         for ic in id_cols:
@@ -943,41 +1050,37 @@ def search_single_operational_tab(df, tab_name, features):
         elif len(t) >= 5 and not t.isdigit():
             unmatched_long_tokens.append(t)
 
-    # 5. Toleransi Salah Ketik / Ejaan Tabel (contoh: shelf<->shefl, adjustment<->adjusment, release<->realese)
     if unmatched_long_tokens:
-        vocab = set(re.findall(r'[a-z]{4,}', col_blob + " " + " ".join(row_blob.head(600).tolist())))
+        vocab = set(re.findall(r'[a-z]{4,}', col_blob + " " + desc_blob + " " + " ".join(row_blob.head(600).tolist())))
         for ut in unmatched_long_tokens:
             close = difflib.get_close_matches(ut, vocab, n=2, cutoff=0.78)
             for cw in close:
-                if cw in col_blob:
+                if cw in col_blob or cw in desc_blob:
                     tab_header_bonus += 8
                 f_hit = row_blob.str.contains(re.escape(cw), regex=True, na=False)
                 if f_hit.any():
                     scores += f_hit.astype(int) * 10
 
-    # 6. Penanganan Pertanyaan Ranking ("tertinggi", "terbanyak", "terendah") pada Tabel Angka (seperti PENCAPAIAN / KPI)
     is_ranking_q = any(w in q_norm for w in ["tertinggi", "terbanyak", "terbesar", "paling tinggi", "paling banyak", "top", "juara", "terendah", "terkecil", "paling sedikit"])
     matched_df = df_work[scores > 0].copy()
+    ket_note = f" | Fungsi Tab: {tab_description}" if tab_description else ""
 
     if not matched_df.empty:
         matched_df["_score"] = scores[scores > 0]
         max_s = int(matched_df["_score"].max())
-        # Ambil baris dengan skor relevan tertinggi (minimal 55% dari skor puncak agar hasil fokus & akurat)
         threshold = max(7, int(max_s * 0.55))
         strong_df = matched_df[matched_df["_score"] >= threshold].sort_values(by="_score", ascending=False)
         total_strong = len(strong_df)
         out_df = strong_df.drop(columns=["_score"]).head(35)
         best_tab_score = max_s + tab_header_bonus
         header = (
-            f"\n--- DATA TAB [{tab_name}] "
+            f"\n--- DATA TAB [{tab_name}]{ket_note} "
             f"(DITEMUKAN TOTAL {total_strong} BARIS RELEVAN, MENAMPILKAN {len(out_df)} BARIS) ---\n"
         )
         return best_tab_score, header + df_to_clean_table(out_df)
 
-    # Jika tidak ada baris spesifik yang cocok tapi nama tab/kolom cocok (atau tabel referensi kecil seperti KPI & T-CODE)
-    if tab_header_bonus >= 10 or (len(df_work) <= 35 and is_ranking_q):
+    if tab_header_bonus >= 9 or (len(df_work) <= 35 and is_ranking_q):
         if is_ranking_q and len(df_work) > 15:
-            # Urutkan berdasarkan kolom numerik yang paling cocok dengan pertanyaan
             best_num_col = None
             for c in df_work.columns:
                 c_low = c.lower()
@@ -1001,11 +1104,11 @@ def search_single_operational_tab(df, tab_name, features):
                 else:
                     df_ranked = df_work.sort_values(by="_num_rank", ascending=False)
                 out_df = df_ranked.drop(columns=["_num_rank"]).head(20)
-                header = f"\n--- DATA TAB [{tab_name}] (DIURUTKAN BERDASARKAN '{best_num_col}', TOTAL {len(df_work)} BARIS) ---\n"
+                header = f"\n--- DATA TAB [{tab_name}]{ket_note} (DIURUTKAN BERDASARKAN '{best_num_col}', TOTAL {len(df_work)} BARIS) ---\n"
                 return tab_header_bonus + 25, header + df_to_clean_table(out_df)
 
         out_df = df_work.head(40)
-        header = f"\n--- DATA TAB [{tab_name}] (TOTAL {len(df_work)} BARIS) ---\n"
+        header = f"\n--- DATA TAB [{tab_name}]{ket_note} (TOTAL {len(df_work)} BARIS) ---\n"
         return max(12, tab_header_bonus), header + df_to_clean_table(out_df)
 
     return 0, ""
@@ -1027,10 +1130,9 @@ def get_damage_analytics_context(sheet_id, query=""):
         f"Total Nilai Rupiah: {format_rupiah(df_calc['Harga_Num'].sum())}"
     )
 
-    # Filter spesifik jika user menanyakan MID / Brand / Zona / Tanggal tertentu pada data Damage
     if query:
         feat = extract_search_features(query)
-        dmg_ignore = {"damage", "rusak", "bad", "stock", "bs", "reason", "warehouse", "laporan", "total", "nilai", "harga", "box", "bulan", "tahun", "brand", "zona", "zone", "termahal", "terbanyak", "tertinggi"}
+        dmg_ignore = {"damage", "rusak", "bad", "stock", "bs", "reason", "warehouse", "laporan", "total", "nilai", "harga", "box", "bulan", "tahun", "brand", "zona", "zone", "termahal", "terbanyak", "tertinggi", "rekap", "tampilkan"}
         specific_tokens = [t for t in feat["tokens"] if t not in dmg_ignore and not (t.isdigit() and len(t) == 4 and t.startswith("202"))]
         if specific_tokens:
             blob = df_calc.fillna("").astype(str).apply(lambda r: " ".join(r.values), axis=1).str.lower()
@@ -1150,27 +1252,21 @@ def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query
         if user_has_keyword_in_query:
             return "\n".join(sections)
 
-    # 2. Pindai Paralel Seluruh Tab Operasional (Termasuk Tab Baru di DAFTAR_TABEL)
-    active_tabs = get_active_operational_tabs(sheet_id)
+    # 2. Pindai Paralel Seluruh Tab Operasional + Keterangan dari DAFTAR_TABEL
+    active_tabs, tab_descriptions, extra_dmg_kw = get_operational_registry(sheet_id)
     features = extract_search_features(query)
 
     scored_results = []
-    df_mid_ref = None
     for t_name in active_tabs:
         df_t = load_sheet_df(sheet_id, t_name)
         if df_t.empty:
             continue
-        if t_name.upper() == "MID":
-            df_mid_ref = df_t
-        elif df_mid_ref is not None and list(df_t.columns) == list(df_mid_ref.columns) and df_t.head(2).equals(df_mid_ref.head(2)):
-            # Abaikan jika Google gviz mengembalikan fallback tab pertama (MID) karena nama tab tidak ada
-            continue
-
-        sc, txt = search_single_operational_tab(df_t, t_name, features)
+        t_desc = tab_descriptions.get(t_name.lower(), "")
+        sc, txt = search_single_operational_tab(df_t, t_name, features, tab_description=t_desc)
         if sc > 0 and txt:
             scored_results.append((sc, t_name, txt))
 
-    # 3. Konteks Pertanyaan Lanjutan (Follow-up pendek seperti "alamatnya dimana?" atau "kalau yang 190gr?")
+    # 3. Konteks Pertanyaan Lanjutan
     if (not scored_results or max(x[0] for x in scored_results) < 15) and prev_user_query:
         combined_features = extract_search_features(f"{prev_user_query} {query}")
         for t_name in active_tabs:
@@ -1179,7 +1275,8 @@ def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query
             df_t = load_sheet_df(sheet_id, t_name)
             if df_t.empty:
                 continue
-            sc, txt = search_single_operational_tab(df_t, t_name, combined_features)
+            t_desc = tab_descriptions.get(t_name.lower(), "")
+            sc, txt = search_single_operational_tab(df_t, t_name, combined_features, tab_description=t_desc)
             if sc > 0 and txt:
                 scored_results.append((sc, t_name, txt))
 
@@ -1187,18 +1284,20 @@ def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query
     for _, _, txt in scored_results[:4]:
         sections.append(txt)
 
-    # 4. Sertakan Analisa Warehouse Damage jika ditanyakan atau relevan
-    damage_triggers = ["damage", "rusak", "bad stock", "bad-stock", "bs", "reason", "hama", "skr", "handling", "termahal"]
+    # 4. Sertakan Analisa Warehouse Damage
+    damage_triggers = {"damage", "rusak", "bad stock", "bad-stock", "bs", "reason", "hama", "skr", "handling", "termahal"} | extra_dmg_kw
     if any(k in q_low for k in damage_triggers) or (not sections and "brand" in q_low):
         sections.append(get_damage_analytics_context(sheet_id, query))
 
-    # 5. Jika masih belum ketemu di mana pun, lampirkan daftar tab & kolom yang tersedia agar AI memberi arahan jelas
+    # 5. Panduan Skema Tabel jika tidak ada baris cocok
     if not sections:
         schema_info = []
         for t_name in active_tabs:
             df_t = load_sheet_df(sheet_id, t_name)
             if not df_t.empty:
-                schema_info.append(f"- Tab {t_name}: kolom ({', '.join(df_t.columns[:10])})")
+                t_desc = tab_descriptions.get(t_name.lower(), "")
+                desc_str = f" — {t_desc}" if t_desc else ""
+                schema_info.append(f"- Tab {t_name}: kolom ({', '.join(df_t.columns[:10])}){desc_str}")
         sections.append(
             "\n--- HASIL PENCARIAN DATABASE: TIDAK DITEMUKAN BARIS YANG COCOK DENGAN KATA KUNCI TERSEBUT ---\n"
             "Daftar Tabel Operasional yang aktif saat ini:\n" + "\n".join(schema_info)
@@ -1209,7 +1308,6 @@ def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query
 def clean_llm_output(raw_text):
     if not raw_text:
         return ""
-    # Bersihkan blok <think>...</think> jika model reasoning terpilih
     cleaned = re.sub(r'<think>.*?</think>', '', raw_text, flags=re.DOTALL)
     cleaned = re.sub(r'<think>.*$', '', cleaned, flags=re.DOTALL)
     return cleaned.strip()
@@ -1233,7 +1331,7 @@ def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
         pass
 
 # =========================================================================
-# 6. SIDEBAR ACCESS CONTROL & MANAJEMEN TABEL
+# 6. SIDEBAR ACCESS CONTROL & DAFTAR TABEL TERHUBUNG
 # =========================================================================
 st.sidebar.header("🔐 Access Control")
 user_nik = st.sidebar.text_input("Masukkan NIK Anda Sendiri:", value="", placeholder="Contoh: 5104001")
@@ -1245,33 +1343,57 @@ user_nama = None
 if user_nik:
     is_valid_user, user_nama = validate_and_get_user(SHEET_ID, user_nik)
     if is_valid_user:
-        st.sidebar.success(f"👤 **{user_nama}**\nNIK: `{user_nik}`")
+        is_spv_role = str(user_nik).strip().startswith("9")
+        role_txt = "Supervisor / Leader" if is_spv_role else "Staff Operasional"
+        st.sidebar.success(f"👤 **{user_nama}**\nNIK: `{user_nik}`\nAkses: **{role_txt}**")
         if st.sidebar.button("🔄 Sinkronisasi Ulang Data Sheet", use_container_width=True):
             st.cache_data.clear()
+            for k in list(st.session_state.keys()):
+                if k.startswith("_backup_df_"):
+                    del st.session_state[k]
             st.rerun()
         with st.sidebar.expander("📚 Tabel Operasional Terhubung"):
-            connected_tabs = get_active_operational_tabs(SHEET_ID)
+            connected_tabs, tab_descs, _ = get_operational_registry(SHEET_ID)
             for tb in connected_tabs:
-                st.caption(f"✅ {tb}")
-            st.caption("✅ Warehouse Damage (Analitik)")
-            st.caption("🔒 INSENTIF (Terkunci Kata Kunci)")
-            st.caption("💡 *Tips: Tambah tab baru tanpa ubah kode dengan membuat sheet `DAFTAR_TABEL` (kolom A: `Nama Tab`).*")
+                df_check = load_sheet_df(SHEET_ID, tb)
+                icon_st = "✅" if not df_check.empty else "⚠️"
+                st.caption(f"{icon_st} **{tb}** ({len(df_check)} baris)")
+            st.caption("✅ **Warehouse Damage** (Analitik 3D)")
+            st.caption("🔒 **INSENTIF** (Terkunci Kata Kunci)")
+            st.caption("💡 *Tambah sheet baru cukup isi di tab `DAFTAR_TABEL` (Kolom A: Nama Tab, Kolom B: Keterangan).*")
     else:
         st.sidebar.error("❌ NIK Tidak Terdaftar di Data Karyawan!")
 else:
     st.sidebar.info("Masukkan NIK resmi Anda di tab **IDENTITAS** untuk membuka akses.")
 
 # =========================================================================
-# 7. STICKY TOP BAR (LOGO + JUDUL + BAR MENU FREEZE SAAT SCROLL)
+# 7. STICKY TOP BAR EXECUTIVE WHITE (FREEZE SAAT SCROLL)
 # =========================================================================
 logo_b64 = get_logo_base64("logo.png")
 logo_img_tag = f'<img src="data:image/png;base64,{logo_b64}" alt="Logo">' if logo_b64 else "🏢"
+
+if is_valid_user:
+    badge_role = "👔 Supervisor / Leader" if str(user_nik).strip().startswith("9") else "👷 Staff Operasional"
+    badge_html = f'<div class="dc-role-badge">🟢 {html.escape(str(user_nama))} • {badge_role}</div>'
+else:
+    badge_html = '<div class="dc-role-badge">🔒 Menunggu Login NIK</div>'
 
 sticky_top = st.container()
 with sticky_top:
     st.markdown('<div id="dc-sticky-start"></div>', unsafe_allow_html=True)
     st.markdown(
-        f'<div class="dc-top-brand">{logo_img_tag}<div class="dc-top-brand-title">DC Marunda AI</div></div>',
+        f"""
+        <div class="dc-top-row">
+            <div class="dc-top-brand">
+                {logo_img_tag}
+                <div>
+                    <div class="dc-top-brand-title">DC Marunda AI</div>
+                    <div class="dc-top-sub">Smart Warehouse Operations & Loss Analytics</div>
+                </div>
+            </div>
+            {badge_html}
+        </div>
+        """,
         unsafe_allow_html=True
     )
     if is_valid_user:
@@ -1290,12 +1412,12 @@ with sticky_top:
 # =========================================================================
 if is_valid_user:
     # =====================================================================
-    # MODE 3: LAPORAN WAREHOUSE DAMAGE (KARTU HP + 3D ANALYTICS)
+    # MODE 3: LAPORAN WAREHOUSE DAMAGE (KARTU HP + 3D EXECUTIVE LIGHT)
     # =====================================================================
     if mode_pilihan == "⚠️ Laporan Warehouse Damage":
         col_title, col_ref = st.columns([4, 1])
         with col_title:
-            st.subheader("⚠️ Warehouse Damage")
+            st.subheader("⚠️ Warehouse Damage & Loss Control")
         with col_ref:
             if st.button("🔄 Refresh"):
                 st.cache_data.clear()
@@ -1458,12 +1580,13 @@ if is_valid_user:
                     if df_reason_valid.empty:
                         st.info("Belum ada item yang diisi Reason pada periode ini (data 'Belum Diisi' disembunyikan sesuai pengaturan).")
                     else:
+                        # Warna SKR dibuat Silver Metalik (#94a3b8) agar tetap kontras di latar putih
                         REASON_COLORS = {
-                            "inbound": "#ef4444",
-                            "handling": "#3b82f6",
+                            "inbound": "#dc2626",
+                            "handling": "#2563eb",
                             "outbound": "#eab308",
-                            "hama": "#22c55e",
-                            "skr": "#e2e8f0"
+                            "hama": "#16a34a",
+                            "skr": "#94a3b8"
                         }
                         grp_r = df_reason_valid.groupby("Reason_Clean", as_index=False).agg(
                             Box=("Box_Num", "sum"),
@@ -1482,7 +1605,7 @@ if is_valid_user:
                                 "label": r_name,
                                 "value": r_box,
                                 "header_text": format_header_number(r_box, compact=False),
-                                "color": REASON_COLORS.get(r_name.lower(), "#a855f7"),
+                                "color": REASON_COLORS.get(r_name.lower(), "#7c3aed"),
                                 "tooltip": f"<b>{html.escape(r_name)}</b><br>📦 Total: {format_box(r_box)} Box ({r_pct:.1f}%)<br>💰 Nilai: {format_rupiah(r_hrg)}"
                             })
                         render_3d_bar_chart(reason_3d_items, unit_label="Box", chart_id="reason3d")
@@ -1503,8 +1626,8 @@ if is_valid_user:
                         st.info("Tidak ada data nilai Brand untuk ditampilkan.")
                     else:
                         PIE_PALETTE = [
-                            "#f43f5e", "#3b82f6", "#f59e0b", "#10b981", "#8b5cf6",
-                            "#06b6d4", "#ec4899", "#84cc16", "#f97316", "#6366f1"
+                            "#dc2626", "#2563eb", "#f59e0b", "#10b981", "#7c3aed",
+                            "#0891b2", "#db2777", "#65a30d", "#ea580c", "#4f46e5"
                         ]
                         top10_b = grp_brand.head(10)
                         rest_b = grp_brand.iloc[10:]
@@ -1573,7 +1696,7 @@ if is_valid_user:
                                 "label": z_name,
                                 "value": z_box,
                                 "header_text": format_header_number(z_box, compact=is_compact_z),
-                                "color": "#38bdf8",
+                                "color": "#0284c7",
                                 "tooltip": f"<b>{html.escape(z_name)}</b><br>📦 Total: {format_box(z_box)} Box ({z_pct:.1f}%)<br>💰 Nilai: {format_rupiah(z_hrg)}"
                             })
                         render_3d_bar_chart(zona_3d_items, unit_label="Box", chart_id="zona3d")
@@ -1888,11 +2011,11 @@ if is_valid_user:
                 with tab_grafik:
                     render_grafik_damage(df_damage)
             else:
-                st.info("ℹ️ Mode Lihat Grafik 3D (Input Reason khusus NIK Pengawas/Leader berawalan angka 9).")
+                st.info("ℹ️ Mode Lihat Grafik 3D Eksekutif (Input Reason khusus NIK Pengawas/Leader berawalan angka 9).")
                 render_grafik_damage(df_damage)
 
     # =====================================================================
-    # MODE 1 & 2: CHATBOT (RIWAYAT TERPISAH AGAR TIDAK SALING MENGGANGGU)
+    # MODE 1 & 2: CHATBOT + TOMBOL DEMO CEPAT UNTUK PRESENTASI BOS
     # =====================================================================
     else:
         is_ops_mode = (mode_pilihan == "📦 Tanya Operasional")
@@ -1902,7 +2025,7 @@ if is_valid_user:
             if is_ops_mode:
                 welcome_msg = (
                     "👋 **Mode Tanya Operasional DC Marunda**\n\n"
-                    "Silakan tanyakan data apa pun dari tabel operasional (**MID, Identitas & Jadwal, KPI, Pencapaian, T-Code SAP Fiori, Analisa Damage**, maupun tabel baru). "
+                    "Silakan tanyakan data apa pun dari tabel operasional (**MID, Identitas & Jadwal, KPI, Pencapaian, T-Code SAP Fiori, Analisa Damage**, maupun tabel baru di `DAFTAR_TABEL`). "
                     "Untuk **Cek Insentif**, sebutkan **Kata Kunci** pribadi Anda."
                 )
             else:
@@ -1920,6 +2043,20 @@ if is_valid_user:
                 del st.session_state[state_key]
                 st.rerun()
 
+        # Tombol Klik Cepat 1x Tap saat Presentasi Face-to-Face dengan Bos
+        quick_clicked_query = None
+        if is_ops_mode:
+            with st.expander("⚡ Pertanyaan Cepat (Klik 1x untuk Demo / Cek Instan)", expanded=(len(st.session_state[state_key]) <= 1)):
+                qc1, qc2, qc3, qc4 = st.columns(4)
+                if qc1.button("📊 Rekap Damage", use_container_width=True):
+                    quick_clicked_query = "Tampilkan rekap total value warehouse damage bulanan beserta brand tertinggi"
+                if qc2.button("🏆 Top Brand BS", use_container_width=True):
+                    quick_clicked_query = "Tampilkan 10 brand dengan nilai warehouse damage tertinggi"
+                if qc3.button("🎯 Data KPI", use_container_width=True):
+                    quick_clicked_query = "Tampilkan ringkasan data KPI DC Marunda"
+                if qc4.button("💻 T-Code SAP", use_container_width=True):
+                    quick_clicked_query = "Tampilkan daftar transaksi dan T-Code SAP Fiori yang tersedia"
+
         for message in st.session_state[state_key]:
             with st.chat_message(message["role"]):
                 st.markdown(message["content"])
@@ -1929,13 +2066,13 @@ if is_valid_user:
             if is_ops_mode
             else "Tanya pengetahuan umum, rumus Excel, hitungan, atau diskusi..."
         )
-        user_query = st.chat_input(f"Halo {user_nama}, {placeholder_txt}")
+        typed_query = st.chat_input(f"Halo {user_nama}, {placeholder_txt}")
+        user_query = typed_query or quick_clicked_query
 
         if user_query:
             if not ACTIVE_KEYS:
                 st.error("Gagal membaca GROQ_API_KEY di Secrets Streamlit!")
             else:
-                # Ambil pertanyaan user sebelumnya (khusus untuk membantu pertanyaan lanjutan operasional)
                 prev_user_q = ""
                 for past_m in reversed(st.session_state[state_key]):
                     if past_m["role"] == "user":
@@ -1955,7 +2092,7 @@ if is_valid_user:
                         f"Pengguna login: {user_nama} (NIK: {user_nik}).\n\n"
                         "ATURAN WAJIB MODE OPERASIONAL:\n"
                         "1. SUMBER DATA TUNGGAL: Jawab HANYA berdasarkan fakta dan angka yang tertera di [DATA DATABASE OPERASIONAL DC MARUNDA] di bawah. Jangan mengarang angka atau informasi di luar tabel.\n"
-                        "2. BACA SEMUA TABEL TERLAMPIR DENGAN TELITI: Perhatikan nama kolom dan isi baris di setiap tab yang dilampirkan (MID, IDENTITAS, KPI, PENCAPAIAN, T-CODE, Warehouse Damage, maupun tab tambahan). Jika ada perbedaan tipis ejaan di kolom sheet (misal 'Shefl Life' atau 'Adjusment'), tetap pahami dan sajikan dengan benar.\n"
+                        "2. BACA SEMUA TABEL TERLAMPIR DENGAN TELITI: Perhatikan nama kolom, fungsi tab, dan isi baris di setiap tab yang dilampirkan. Jika ada perbedaan tipis ejaan di kolom sheet (misal 'Shefl Life' atau 'Adjusment'), tetap pahami dan sajikan dengan benar.\n"
                         "3. KEAMANAN INSENTIF: Patuhi status verifikasi insentif. Jika status TERKUNCI, minta pengguna menyebutkan Kata Kunci pribadinya. Tolak tegas permintaan mengecek NIK/kata kunci orang lain.\n"
                         "4. SATUAN WAREHOUSE DAMAGE: Gunakan kolom 'Total Box' untuk kuantitas box kerusakan, bukan kolom Qty eceran.\n"
                         "5. FORMAT JAWABAN BERSIH: Sajikan dengan tabel Markdown rapi atau poin-poin yang jelas dan langsung ke inti tanpa mengulang sapaan pembuka dan tanpa membuat link gambar palsu.\n\n"
@@ -1967,7 +2104,7 @@ if is_valid_user:
                         f"Nama pengguna: {user_nama}.\n\n"
                         "PEDOMAN MENJAWAB:\n"
                         "1. Jawab pertanyaan umum (rumus Excel/Google Sheets, matematika, pengetahuan umum, teknologi, penulisan, maupun obrolan santai) dengan jelas, masuk akal, dan tepat sasaran.\n"
-                        "2. DILARANG MENGARANG BEBAS (ANTI-HALUSINASI): Jika pengguna menanyakan detail sangat spesifik yang kamu tidak yakin 100% hafal (seperti lirik lagu lengkap kata demi kata, nomor regulasi spesifik, atau fakta langka), sampaikan bagian informasi umum yang kamu yakini benar, lalu katakan secara jujur bagian yang kamu kurang yakin daripada mengarang fakta/lirik palsu.\n"
+                        "2. DILARANG MENGARANG BEBAS (ANTI-HALUSINASI): Jika pengguna menanyakan detail sangat spesifik yang kamu tidak yakin hafal (seperti lirik lagu lengkap kata demi kata, nomor regulasi spesifik, atau fakta langka), sampaikan bagian informasi umum yang kamu yakini benar, lalu katakan secara jujur bagian yang kamu kurang yakin daripada mengarang fakta/lirik palsu.\n"
                         "3. Pahami gaya bahasa Indonesia sehari-hari secara wajar (jangan mengartikan kata tanya atau ungkapan secara harfiah/kaku).\n"
                         "4. Langsung jawab dengan ramah dan rapi tanpa mengulang sapaan pembuka terus-menerus dan jangan pernah membuat link gambar palsu."
                     )
@@ -1977,11 +2114,9 @@ if is_valid_user:
                     last_err = "Gagal memproses pesan."
 
                     messages_payload = [{"role": "system", "content": system_prompt}]
-                    # Kirim maksimal 4 pesan terakhir pada mode yang sama agar tetap nyambung tanpa meracuni konteks
                     for msg in st.session_state[state_key][-4:]:
                         messages_payload.append({"role": msg["role"], "content": msg["content"]})
 
-                    # Hanya gunakan daftar model pintar & teruji Bahasa Indonesia (TANPA fallback liar ke model asing/kecil)
                     APPROVED_MODELS = [
                         "llama-3.3-70b-versatile",
                         "openai/gpt-oss-120b",
