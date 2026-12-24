@@ -4,12 +4,18 @@ import pandas as pd
 import re
 import html
 import math
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date
 
 MONTH_NAMES_ID = {
     1: "Januari", 2: "Februari", 3: "Maret", 4: "April",
     5: "Mei", 6: "Juni", 7: "Juli", 8: "Agustus",
     9: "September", 10: "Oktober", 11: "November", 12: "Desember"
+}
+
+MONTH_SHORT_ID = {
+    1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr",
+    5: "Mei", 6: "Jun", 7: "Jul", 8: "Agu",
+    9: "Sep", 10: "Okt", 11: "Nov", 12: "Des"
 }
 
 MONTH_LOOKUP_ID = {
@@ -20,25 +26,116 @@ MONTH_LOOKUP_ID = {
     "november": 11, "nov": 11, "desember": 12, "des": 12
 }
 
-def parse_mixed_dates(series):
-    """Mendeteksi otomatis format MM/DD/YYYY (Google Forms) vs DD/MM/YYYY pada kolom tanggal."""
-    s_clean = series.fillna("").astype(str).str.strip()
-    p1_gt12, p2_gt12 = 0, 0
-    for val in s_clean:
-        m = re.match(r'^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})', val)
-        if m:
-            a, b = int(m.group(1)), int(m.group(2))
-            if a > 12 and b <= 12:
-                p1_gt12 += 1
-            elif b > 12 and a <= 12:
-                p2_gt12 += 1
+# =========================================================================
+# PARSER TANGGAL PER-BARIS PINTAR (TAHAN CAMPURAN MM/DD/YYYY & DD/MM/YYYY)
+# =========================================================================
+_DT_REGEX = re.compile(
+    r'^(\d{1,4})[/\-.](\d{1,2})[/\-.](\d{1,4})(?:\s+(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?)?'
+)
 
-    prefer_dayfirst = True if p1_gt12 > p2_gt12 else False
-    parsed = pd.to_datetime(s_clean, dayfirst=prefer_dayfirst, errors="coerce")
-    mask_na = parsed.isna() & (s_clean != "")
-    if mask_na.any():
-        parsed.loc[mask_na] = pd.to_datetime(s_clean[mask_na], dayfirst=(not prefer_dayfirst), errors="coerce")
-    return parsed
+def _safe_dt(yr, mo, dy, hh=0, mm=0, ss=0):
+    try:
+        return datetime(yr, mo, dy, hh, mm, ss)
+    except ValueError:
+        return pd.NaT
+
+def parse_mixed_dates(series):
+    """Membaca tanggal campuran MM/DD/YYYY & DD/MM/YYYY secara akurat mengikuti konteks baris tetangga."""
+    vals = series.fillna("").astype(str).str.strip().tolist()
+    n = len(vals)
+    raw_tokens = [None] * n
+    modes = [None] * n  # 'DMY', 'MDY', 'YMD', 'SAME', 'AMBIG', 'OTHER'
+
+    dmy_votes, mdy_votes = 0, 0
+
+    for i, s in enumerate(vals):
+        if not s or s.lower() in {"nan", "none", "-", "nat"}:
+            continue
+        m = _DT_REGEX.match(s)
+        if not m:
+            modes[i] = "OTHER"
+            raw_tokens[i] = s
+            continue
+
+        p1, p2, p3 = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        hh = int(m.group(4)) if m.group(4) is not None else 0
+        mm = int(m.group(5)) if m.group(5) is not None else 0
+        ss = int(m.group(6)) if m.group(6) is not None else 0
+
+        if p1 >= 1900:
+            modes[i] = "YMD"
+            raw_tokens[i] = (p1, p2, p3, hh, mm, ss)
+        else:
+            yr = p3 + 2000 if p3 < 100 else p3
+            raw_tokens[i] = (p1, p2, yr, hh, mm, ss)
+            if p1 > 12 and 1 <= p2 <= 12:
+                modes[i] = "DMY"
+                dmy_votes += 1
+            elif p2 > 12 and 1 <= p1 <= 12:
+                modes[i] = "MDY"
+                mdy_votes += 1
+            elif 1 <= p1 <= 12 and p1 == p2:
+                modes[i] = "SAME"
+            elif 1 <= p1 <= 12 and 1 <= p2 <= 12:
+                modes[i] = "AMBIG"
+            else:
+                modes[i] = "OTHER"
+                raw_tokens[i] = s
+
+    global_default = "MDY" if mdy_votes > dmy_votes else "DMY"
+
+    # Cari petunjuk format terdekat dari atas & bawah untuk baris tanggal yang ambigu (<=12)
+    prev_hint = [None] * n
+    last_m, last_idx = None, -1
+    for i in range(n):
+        if modes[i] in ("DMY", "MDY"):
+            last_m, last_idx = modes[i], i
+        prev_hint[i] = (last_m, i - last_idx if last_m else 999999)
+
+    next_hint = [None] * n
+    next_m, next_idx = None, -1
+    for i in range(n - 1, -1, -1):
+        if modes[i] in ("DMY", "MDY"):
+            next_m, next_idx = modes[i], i
+        next_hint[i] = (next_m, next_idx - i if next_m else 999999)
+
+    parsed_out = []
+    for i in range(n):
+        md = modes[i]
+        tok = raw_tokens[i]
+        if md is None:
+            parsed_out.append(pd.NaT)
+        elif md == "YMD":
+            yr, mo, dy, hh, mm, ss = tok
+            parsed_out.append(_safe_dt(yr, mo, dy, hh, mm, ss))
+        elif md in ("DMY", "SAME"):
+            dy, mo, yr, hh, mm, ss = tok
+            parsed_out.append(_safe_dt(yr, mo, dy, hh, mm, ss))
+        elif md == "MDY":
+            mo, dy, yr, hh, mm, ss = tok
+            parsed_out.append(_safe_dt(yr, mo, dy, hh, mm, ss))
+        elif md == "AMBIG":
+            p_m, p_dist = prev_hint[i]
+            n_m, n_dist = next_hint[i]
+            if p_m and n_m:
+                chosen = p_m if p_dist <= n_dist else n_m
+            elif n_m:
+                chosen = n_m
+            elif p_m:
+                chosen = p_m
+            else:
+                chosen = global_default
+
+            a, b, yr, hh, mm, ss = tok
+            if chosen == "DMY":
+                dt_val = _safe_dt(yr, b, a, hh, mm, ss)
+            else:
+                dt_val = _safe_dt(yr, a, b, hh, mm, ss)
+            parsed_out.append(dt_val)
+        else:
+            parsed_out.append(pd.to_datetime(str(tok), dayfirst=(global_default == "DMY"), errors="coerce"))
+
+    return pd.Series(pd.to_datetime(parsed_out, errors="coerce"), index=series.index)
 
 def clean_qty_abs(series):
     def _parse(v):
@@ -54,10 +151,22 @@ def clean_qty_abs(series):
 
 def norm_person_name(name_str):
     s = str(name_str).strip()
-    # Bersihkan format '51040186 - Nama Karyawan' dari tab PENCAPAIAN
+    if not s or s.lower() in {"nan", "none", "-", "null"}:
+        return ""
     s = re.sub(r'^\d{5,}\s*[-–]\s*', '', s)
     s = re.sub(r'\s+', ' ', s).strip()
     return s
+
+def is_placeholder_checker(name_str):
+    """Mendeteksi input placeholder Google Form seperti 'Opsi 25', '-', atau kosong."""
+    s = norm_person_name(name_str)
+    if not s:
+        return True
+    if re.match(r'^(opsi|option|pilihan|item|kolom|column)\s*\d*$', s, flags=re.I):
+        return True
+    if s.isdigit():
+        return True
+    return False
 
 def fmt_num(val):
     if abs(val - round(val)) < 1e-6:
@@ -81,6 +190,19 @@ def _find_col(df, candidates, fallback=None):
         if hit:
             return hit
     return fallback
+
+def format_week_badge(monday_dt):
+    sunday_dt = monday_dt + timedelta(days=6)
+    _, iso_wk, _ = monday_dt.isocalendar()
+    d1 = f"{monday_dt.day} {MONTH_SHORT_ID.get(monday_dt.month, '')}"
+    d2 = f"{sunday_dt.day} {MONTH_SHORT_ID.get(sunday_dt.month, '')} {sunday_dt.year}"
+    return f"Week {iso_wk} ({d1} – {d2})"
+
+def dominant_with_count(series):
+    vc = series.value_counts()
+    if vc.empty:
+        return "-"
+    return f"{vc.index[0]} ({vc.iloc[0]}x)"
 
 # =========================================================================
 # GRAFIK 3D RINGAN UNTUK DASHBOARD ERROR PICKING
@@ -156,9 +278,9 @@ def render_picking_3d_bars(items, color_hex="#dc2626", chart_id="pick3d"):
     )
 
 # =========================================================================
-# INTI KALKULASI DATA ERROR PICKING + CROSS-CHECK IDENTITAS
+# INTI KALKULASI DATA ERROR PICKING (SINKRON DENGAN ROSTER 41 PICKER & 16 CHECKER)
 # =========================================================================
-def prepare_picking_Analytics_data(df_err_raw, df_identitas, df_pencapaian):
+def prepare_picking_analytics_data(df_err_raw, df_identitas, df_pencapaian):
     if df_err_raw.empty:
         return None
 
@@ -171,6 +293,7 @@ def prepare_picking_Analytics_data(df_err_raw, df_identitas, df_pencapaian):
     zona_col = _find_col(df, ["zona", "zone"])
     mid_col = _find_col(df, ["material", "mid"])
     desc_col = _find_col(df, ["desc", "produk", "barang"])
+    wp_col = _find_col(df, ["wavepick", "wave"])
 
     df["DT"] = parse_mixed_dates(df[ts_col])
     df = df[df["DT"].notna()].copy()
@@ -180,270 +303,448 @@ def prepare_picking_Analytics_data(df_err_raw, df_identitas, df_pencapaian):
     df["Date_Only"] = df["DT"].dt.date
     df["Year_Str"] = df["DT"].dt.year.astype(str)
     df["Month_Period"] = df["DT"].dt.to_period("M")
-    df["Week_Start"] = df["DT"].dt.to_period("W-SUN").apply(lambda p: p.start_time.date())
-    df["Picker_Clean"] = df[picker_col].fillna("").apply(norm_person_name)
-    df["Checker_Clean"] = df[checker_col].fillna("").apply(norm_person_name) if checker_col else ""
+    # Senin s/d Minggu (ISO Week persis seperti Week 52: Dec 21 - Dec 27, 2026)
+    df["Week_Start"] = df["Date_Only"].apply(lambda d: d - timedelta(days=d.weekday()))
+
+    # Normalisasi & kanonikalisasi nama agar spasi/huruf kapital tidak memecah orang yang sama
+    raw_pickers = df[picker_col].fillna("").apply(norm_person_name)
+    raw_checkers = df[checker_col].fillna("").apply(norm_person_name) if checker_col else pd.Series([""] * len(df), index=df.index)
+
+    canon_display = {}
+    if not df_identitas.empty:
+        id_nama_col = _find_col(df_identitas, ["nama"], df_identitas.columns[1] if len(df_identitas.columns) > 1 else df_identitas.columns[0])
+        for v in df_identitas[id_nama_col].dropna():
+            nm = norm_person_name(v)
+            if nm:
+                canon_display[nm.lower()] = nm
+
+    for nm in list(raw_pickers) + list(raw_checkers):
+        if nm and nm.lower() not in canon_display:
+            canon_display[nm.lower()] = nm
+
+    df["Picker_Clean"] = raw_pickers.apply(lambda s: canon_display.get(s.lower(), s) if s else "")
+    df["Checker_Raw"] = raw_checkers
+    df["Checker_Clean"] = raw_checkers.apply(
+        lambda s: "" if is_placeholder_checker(s) else canon_display.get(s.lower(), s)
+    )
     df["Error_Clean"] = df[err_col].fillna("LAINNYA").astype(str).str.strip().str.upper() if err_col else "ERROR"
     df["Zona_Clean"] = df[zona_col].fillna("-").astype(str).str.strip().str.upper() if zona_col else "-"
+    df["Zona_Clean"] = df["Zona_Clean"].replace({"": "-", "NAN": "-", "NONE": "-"})
     df["Qty_Abs"] = clean_qty_abs(df[qty_col]) if qty_col else 1.0
+    df["Wavepick_Clean"] = df[wp_col].fillna("-").astype(str).str.replace(r'\.0$', '', regex=True).str.strip() if wp_col else "-"
+    df["MID_Clean"] = df[mid_col].fillna("-").astype(str).str.replace(r'\.0$', '', regex=True).str.strip() if mid_col else "-"
+    df["Desc_Clean"] = df[desc_col].fillna("-").astype(str).str.strip() if desc_col else "-"
 
-    # Bangun daftar referensi Picker Aktif & Pengawas/Checker dari IDENTITAS & PENCAPAIAN
-    all_pickers_pool = {}
-    all_checkers_pool = {}
+    # 1. Roster Picker Utama (Selaras dengan 41 Roster Picker di ERROR PICKING)
+    roster_pickers = {}
+    for nm in df["Picker_Clean"].unique():
+        if nm and nm != "-":
+            roster_pickers[nm.lower()] = nm
+
+    # Cek tambahan picker murni dari IDENTITAS (khusus ZONE non-PACKER jika ada yang belum pernah tercatat error sama sekali)
+    never_error_identitas = {}
+    Official_checkers = {}
 
     if not df_identitas.empty:
         id_nama_col = _find_col(df_identitas, ["nama"], df_identitas.columns[1] if len(df_identitas.columns) > 1 else df_identitas.columns[0])
         id_job_col = _find_col(df_identitas, ["job", "jabatan", "posisi"])
         for _, r in df_identitas.iterrows():
             nm = norm_person_name(r.get(id_nama_col, ""))
-            if not nm or nm.lower() == "nan":
+            if not nm:
                 continue
+            nm_disp = canon_display.get(nm.lower(), nm)
             jb = str(r.get(id_job_col, "")).strip().upper() if id_job_col else ""
-            if any(k in jb for k in ["CHECKER", "LEADER", "SPV", "SUPERVISOR"]):
-                all_checkers_pool[nm.lower()] = f"{nm} ({jb})" if jb else nm
-            elif any(k in jb for k in ["ZONE", "PICKER", "PACKER"]):
-                all_pickers_pool[nm.lower()] = nm
 
-    if not df_pencapaian.empty:
-        pc_nama_col = _find_col(df_pencapaian, ["nama", "nik"], df_pencapaian.columns[1] if len(df_pencapaian.columns) > 1 else df_pencapaian.columns[0])
-        for raw_nm in df_pencapaian[pc_nama_col].dropna().astype(str):
-            nm = norm_person_name(raw_nm)
-            if nm and not nm.isdigit() and nm.lower() != "nan":
-                all_pickers_pool.setdefault(nm.lower(), nm)
+            # Jabatan murni CHECKER (16 orang: Checker Inbound, Checker Outbound, Checker Retail)
+            if "CHECKER" in jb:
+                Official_checkers[nm_disp.lower()] = (nm_disp, jb)
+            elif ("ZONE" in jb or "PICKER" in jb) and ("PACKER" not in jb):
+                if nm_disp.lower() not in roster_pickers:
+                    never_error_identitas[nm_disp.lower()] = nm_disp
 
-    # Tambahkan semua picker yang pernah tercatat di sheet ERROR PICKING ke pool
-    for nm in df["Picker_Clean"].unique():
-        if nm and nm != "-":
-            all_pickers_pool.setdefault(nm.lower(), nm)
+    # Fallback jika tab IDENTITAS kosong
+    if not Official_checkers:
+        for nm in df["Checker_Clean"].unique():
+            if nm:
+                Official_checkers[nm.lower()] = (nm, "CHECKER")
 
     return {
         "df": df,
-        "cols": {"mid": mid_col, "desc": desc_col, "checker": checker_col},
-        "pickers_pool": all_pickers_pool,
-        "checkers_pool": all_checkers_pool,
+        "pickers_roster": roster_pickers,
+        "never_error_extra": never_error_identitas,
+        "checkers_roster": Official_checkers,
     }
 
-def compute_improvement_table(df_all, period_col, current_p, prev_p, label_curr, label_prev):
+def compute_period_comparison(df_all, period_col, current_p, prev_p, label_curr, label_prev):
+    """Menghitung dua tabel terpisah: (1) Picker yang Membaik/Turun, dan (2) Picker yang Naik/Baru."""
     sub_prev = df_all[(df_all[period_col] == prev_p) & (df_all["Picker_Clean"] != "")]
     sub_curr = df_all[(df_all[period_col] == current_p) & (df_all["Picker_Clean"] != "")]
 
     cnt_prev = sub_prev.groupby("Picker_Clean").size().to_dict()
     cnt_curr = sub_curr.groupby("Picker_Clean").size().to_dict()
+    all_involved = sorted(set(cnt_prev.keys()) | set(cnt_curr.keys()))
 
-    rows = []
-    for picker_name, prev_val in cnt_prev.items():
-        if prev_val <= 0:
-            continue
-        curr_val = cnt_curr.get(picker_name, 0)
-        diff = curr_val - prev_val
-        if diff < 0:
-            pct = abs(diff) / prev_val * 100.0
-            status = "🌟 Zero Error!" if curr_val == 0 else f"📈 Turun {abs(diff)} Kasus"
-            rows.append({
+    improved_rows = []
+    increased_rows = []
+
+    for picker_name in all_involved:
+        p_val = cnt_prev.get(picker_name, 0)
+        c_val = cnt_curr.get(picker_name, 0)
+        diff = c_val - p_val
+
+        if p_val > 0 and diff < 0:
+            pct = abs(diff) / p_val * 100.0
+            status = "🌟 Zero Error!" if c_val == 0 else f"📈 Turun {abs(diff)} Kasus"
+            improved_rows.append({
                 "Picker": picker_name,
-                label_prev: f"{prev_val} Kasus",
-                label_curr: f"{curr_val} Kasus",
-                "Perbaikan": f"{diff} ({pct:.0f}%)",
+                label_prev: f"{p_val} Kasus",
+                label_curr: f"{c_val} Kasus",
+                "Perubahan": f"{diff} (-{pct:.0f}%)",
                 "Status": status,
-                "_sort_diff": diff,
-                "_sort_curr": curr_val,
+                "_diff": diff,
+                "_curr": c_val,
+            })
+        elif c_val > 0 and diff >= 0:
+            if p_val == 0:
+                chg_txt = f"+{c_val} (Baru)"
+                st_txt = f"⚠️ Baru ({c_val} Kasus)"
+            elif diff > 0:
+                pct_up = diff / p_val * 100.0
+                chg_txt = f"+{diff} (+{pct_up:.0f}%)"
+                st_txt = f"🚨 Naik {diff} Kasus"
+            else:
+                chg_txt = "0 (Tetap)"
+                st_txt = f"➖ Tetap ({c_val} Kasus)"
+
+            increased_rows.append({
+                "Picker": picker_name,
+                label_prev: f"{p_val} Kasus",
+                label_curr: f"{c_val} Kasus",
+                "Perubahan": chg_txt,
+                "Status": st_txt,
+                "_curr": c_val,
+                "_diff": diff,
             })
 
-    if not rows:
-        return pd.DataFrame()
-    res = pd.DataFrame(rows).sort_values(by=["_sort_diff", "_sort_curr"], ascending=[True, True])
-    return res.drop(columns=["_sort_diff", "_sort_curr"])
+    df_imp = pd.DataFrame(improved_rows)
+    if not df_imp.empty:
+        df_imp = df_imp.sort_values(by=["_diff", "_curr"], ascending=[True, True]).drop(columns=["_diff", "_curr"])
+
+    df_inc = pd.DataFrame(increased_rows)
+    if not df_inc.empty:
+        df_inc = df_inc.sort_values(by=["_curr", "_diff"], ascending=[False, False]).drop(columns=["_curr", "_diff"])
+
+    return df_imp, df_inc
 
 # =========================================================================
-# TAMPILAN UI DASHBOARD ERROR PICKING
+# TAMPILAN UI DASHBOARD ERROR PICKING (DEFAULT: MINGGU TERAKHIR SEPERTI CANVA)
 # =========================================================================
 def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
-    st.subheader("🎯 Monitoring & Evaluasi Error Picking")
+    st.subheader("🎯 Picking Errors Intelligence Dashboard")
 
-    bundle = prepare_picking_Analytics_data(df_err_raw, df_identitas, df_pencapaian)
+    bundle = prepare_picking_analytics_data(df_err_raw, df_identitas, df_pencapaian)
     if not bundle:
         st.warning("Tab 'ERROR PICKING' masih kosong atau format tanggal belum terbaca.")
         return
 
     df_all = bundle["df"]
-    pickers_pool = bundle["pickers_pool"]
-    checkers_pool = bundle["checkers_pool"]
+    pickers_roster = bundle["pickers_roster"]
+    never_error_extra = bundle["never_error_extra"]
+    checkers_roster = bundle["checkers_roster"]
 
-    avail_years = sorted(df_all["Year_Str"].unique().tolist(), reverse=True)
-    max_dt = df_all["Date_Only"].max()
-    default_start = max_dt.replace(day=1)
+    # Susun daftar minggu urut dari terbaru (persis seperti Week 52, Week 51, dst. di Canva)
+    week_counts = df_all.groupby("Week_Start").size().to_dict()
+    weeks_desc = sorted(week_counts.keys(), reverse=True)
 
-    c1, c2, c3, c4 = st.columns([0.9, 1.15, 1.15, 1.1])
-    with c1:
-        yr_sel = st.selectbox("🗓️ Tahun:", avail_years + ["Semua"], index=0, key="ep_yr")
-    df_yr = df_all[df_all["Year_Str"] == yr_sel].copy() if yr_sel != "Semua" else df_all.copy()
-    yr_max_dt = df_yr["Date_Only"].max() if not df_yr.empty else max_dt
-    yr_min_default = yr_max_dt.replace(day=1)
+    month_counts = df_all.groupby("Month_Period").size().to_dict()
+    months_desc = sorted(month_counts.keys(), reverse=True)
 
-    with c2:
-        d_start = st.date_input("Dari Tanggal:", value=yr_min_default, format="DD/MM/YYYY", key=f"ep_ds_{yr_sel}")
-    with c3:
-        d_end = st.date_input("Sampai Tanggal:", value=yr_max_dt, format="DD/MM/YYYY", key=f"ep_de_{yr_sel}")
-    with c4:
-        granularity = st.selectbox("📊 Tren Waktu:", ["Harian", "Mingguan", "Bulanan"], index=0, key="ep_gran")
+    f_col1, f_col2 = st.columns([1.15, 2.25])
+    with f_col1:
+        filter_mode = st.selectbox(
+            "📅 Mode Periode:",
+            ["Mingguan (Per Week)", "Bulanan", "Semua Waktu (All Weeks)", "Rentang Tanggal Manual"],
+            index=0,
+            key="ep_mode_v2"
+        )
 
-    df_f = df_yr[(df_yr["Date_Only"] >= d_start) & (df_yr["Date_Only"] <= d_end)].copy()
+    period_title = ""
+    if filter_mode == "Mingguan (Per Week)":
+        week_labels = [f"{format_week_badge(w)} — {week_counts[w]} Kasus" for w in weeks_desc]
+        with f_col2:
+            picked_wk_lbl = st.selectbox("🗓️ Pilih Minggu:", week_labels, index=0, key="ep_wk_sel_v2")
+        sel_wk = weeks_desc[week_labels.index(picked_wk_lbl)]
+        df_f = df_all[df_all["Week_Start"] == sel_wk].copy()
+        period_title = format_week_badge(sel_wk)
+
+    elif filter_mode == "Bulanan":
+        month_labels = [
+            f"{MONTH_NAMES_ID.get(m.month, '')} {m.year} — {month_counts[m]} Kasus"
+            for m in months_desc
+        ]
+        with f_col2:
+            picked_m_lbl = st.selectbox("🗓️ Pilih Bulan:", month_labels, index=0, key="ep_mo_sel_v2")
+        sel_mo = months_desc[month_labels.index(picked_m_lbl)]
+        df_f = df_all[df_all["Month_Period"] == sel_mo].copy()
+        period_title = f"{MONTH_NAMES_ID.get(sel_mo.month, '')} {sel_mo.year}"
+
+    elif filter_mode == "Semua Waktu (All Weeks)":
+        with f_col2:
+            st.info(f"Menampilkan seluruh riwayat: **{fmt_num(len(df_all))} Kasus** ({len(weeks_desc)} Minggu)")
+        df_f = df_all.copy()
+        period_title = "All Weeks"
+
+    else:
+        max_dt = df_all["Date_Only"].max()
+        min_dt = max_dt - timedelta(days=6)
+        with f_col2:
+            d1_c, d2_c = st.columns(2)
+            with d1_c:
+                d_start = st.date_input("Dari:", value=min_dt, format="DD/MM/YYYY", key="ep_man_s")
+            with d2_c:
+                d_end = st.date_input("Sampai:", value=max_dt, format="DD/MM/YYYY", key="ep_man_e")
+        df_f = df_all[(df_all["Date_Only"] >= d_start) & (df_all["Date_Only"] <= d_end)].copy()
+        period_title = f"{d_start.strftime('%d/%m/%Y')} – {d_end.strftime('%d/%m/%Y')}"
+
     if df_f.empty:
-        st.info("Tidak ada catatan Error Picking pada rentang tanggal tersebut.")
+        st.info("Tidak ada catatan Error Picking pada periode tersebut.")
         return
 
+    # Hitung KPI Utama (Selaras Presisi dengan Kartu Atas Dashboard Canva)
     total_kasus = len(df_f)
     total_qty = df_f["Qty_Abs"].sum()
-    picker_terlibat = df_f[df_f["Picker_Clean"] != ""]["Picker_Clean"].nunique()
-    blank_checker_cnt = sum(1 for v in df_f["Checker_Clean"] if v == "" or v == "-")
 
-    # Zero Error Pickers pada periode terpilih
-    err_pickers_lower = {p.lower() for p in df_f["Picker_Clean"].unique() if p}
-    zero_error_names = sorted([disp for k_low, disp in pickers_pool.items() if k_low not in err_pickers_lower])
+    err_vc = df_f["Error_Clean"].value_counts()
+    top_err_name = err_vc.index[0] if not err_vc.empty else "-"
+    top_err_cnt = int(err_vc.iloc[0]) if not err_vc.empty else 0
+    top_err_pct = (top_err_cnt / total_kasus * 100.0) if total_kasus > 0 else 0.0
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Total Kesalahan", f"{fmt_num(total_kasus)} Kasus")
-    m2.metric("Total Selisih Qty", f"{fmt_num(total_qty)} Box")
-    m3.metric("Zero Error Picker", f"{len(zero_error_names)} Orang")
-    m4.metric("Checker Tercatat", f"{total_kasus - blank_checker_cnt}/{total_kasus} Baris")
+    df_valid_p = df_f[df_f["Picker_Clean"] != ""]
+    p_vc = df_valid_p["Picker_Clean"].value_counts()
+    top_picker_name = p_vc.index[0] if not p_vc.empty else "-"
+    top_picker_cnt = int(p_vc.iloc[0]) if not p_vc.empty else 0
 
-    # 1. GRAFIK TREN HARIAN / MINGGUAN / BULANAN
+    err_pickers_lower = {p.lower() for p in df_valid_p["Picker_Clean"].unique()}
+    pickers_with_err_cnt = len(err_pickers_lower)
+    total_roster_cnt = len(pickers_roster)
+    zero_in_period_names = sorted([disp for kl, disp in pickers_roster.items() if kl not in err_pickers_lower])
+
+    active_chk_lower = {c.lower() for c in df_f["Checker_Clean"].unique() if c}
+    active_official_chk = [disp for kl, (disp, _) in checkers_roster.items() if kl in active_chk_lower]
+    inactive_official_chk = [disp for kl, (disp, _) in checkers_roster.items() if kl not in active_chk_lower]
+
+    # Audit Baris Invalid (Checker kosong / 'Opsi 25' / Wavepick '0000' / '-')
+    invalid_mask = (df_f["Checker_Clean"] == "") | (df_f["Wavepick_Clean"].isin(["", "-", "0", "000", "0000", "00000"]))
+    df_invalid_records = df_f[invalid_mask].copy()
+
+    # 4 Kartu KPI Utama
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Total Incidents", f"{fmt_num(total_kasus)} Kasus", f"{fmt_num(total_qty)} Box")
+    k2.metric("Top Picker", top_picker_name, f"{top_picker_cnt} kasus tercatat")
+    k3.metric("Pickers Error", f"{pickers_with_err_cnt} / {total_roster_cnt}", f"{top_err_name} ({top_err_pct:.0f}%)")
+    k4.metric("Zero Error", f"{len(zero_in_period_names)} Picker", f"0 salah di {period_title[:7]}")
+
     st.markdown("---")
-    if granularity == "Harian":
-        st.markdown("**📈 Tren Error Picking Hari ke Hari (Periode Terpilih)**")
-        grp_t = df_f.groupby("Date_Only", as_index=False).agg(Kasus=("Picker_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Date_Only")
-        items_t = [{
-            "label": r["Date_Only"].strftime("%d/%m"),
-            "value": float(r["Kasus"]),
-            "header": fmt_num(r["Kasus"]),
-            "tooltip": f"{r['Date_Only'].strftime('%d/%m/%Y')}: {r['Kasus']} Kasus ({fmt_num(r['Qty'])} Box)"
-        } for _, r in grp_t.iterrows()]
-        render_picking_3d_bars(items_t, color_hex="#dc2626", chart_id="ep_day")
-    elif granularity == "Mingguan":
-        st.markdown("**📈 Tren Error Picking Minggu ke Minggu (Tahun Terpilih)**")
-        grp_t = df_yr.groupby("Week_Start", as_index=False).agg(Kasus=("Picker_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Week_Start")
-        items_t = [{
-            "label": f"Mgg {r['Week_Start'].strftime('%d/%m')}",
-            "value": float(r["Kasus"]),
-            "header": fmt_num(r["Kasus"]),
-            "tooltip": f"Minggu mulai {r['Week_Start'].strftime('%d/%m/%Y')}: {r['Kasus']} Kasus ({fmt_num(r['Qty'])} Box)"
-        } for _, r in grp_t.iterrows()]
-        render_picking_3d_bars(items_t, color_hex="#2563eb", chart_id="ep_week")
-    else:
-        st.markdown("**📈 Tren Error Picking Bulan ke Bulan (Tahun Terpilih)**")
-        grp_t = df_yr.groupby("Month_Period", as_index=False).agg(Kasus=("Picker_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Month_Period")
-        items_t = [{
-            "label": f"{MONTH_NAMES_ID.get(r['Month_Period'].month, '')[:3]} {r['Month_Period'].year}",
-            "value": float(r["Kasus"]),
-            "header": fmt_num(r["Kasus"]),
-            "tooltip": f"{MONTH_NAMES_ID.get(r['Month_Period'].month, '')} {r['Month_Period'].year}: {r['Kasus']} Kasus ({fmt_num(r['Qty'])} Box)"
-        } for _, r in grp_t.iterrows()]
-        render_picking_3d_bars(items_t, color_hex="#7c3aed", chart_id="ep_month")
 
-    # 2. TABS ANALISA TIM: TOP 10 SALAH, MOST IMPROVED, ZERO ERROR, & PENGAWAS
-    t_top, t_imp, t_zero, t_spv = st.tabs([
-        "⚠️ Top 10 Error & Zona",
-        "🌟 Paling Improve",
-        "🏆 Zero Error (0 Salah)",
-        "🕵️ Keaktifan Pengawas"
+    # SUB-TAB ANALISA LENGKAP
+    t_picker, t_eval, t_zero, t_chk, t_trend = st.tabs([
+        f"👥 Picker Error ({pickers_with_err_cnt})",
+        "📊 Naik vs Improve",
+        f"🛡️ Zero Error ({len(zero_in_period_names)})",
+        f"🕵️ Checker ({len(active_official_chk)}/{len(checkers_roster)})",
+        "📈 Grafik Tren"
     ])
 
-    with t_top:
-        df_valid_p = df_f[df_f["Picker_Clean"] != ""]
+    # TAB 1: PERINGKAT PICKER & ERROR TYPES (SAMSUL HUDA 6X LANGSUNG MUNCUL DI SINI)
+    with t_picker:
         if not df_valid_p.empty:
-            st.markdown("**🔟 Top 10 Picker Paling Sering Salah Picking (Periode Terpilih)**")
-            top10 = df_valid_p.groupby("Picker_Clean", as_index=False).agg(
+            ranking_all = df_valid_p.groupby("Picker_Clean", as_index=False).agg(
                 Total_Kasus=("Error_Clean", "count"),
                 Selisih_Box=("Qty_Abs", "sum"),
-                Jenis_Dominan=("Error_Clean", lambda s: s.value_counts().index[0] if not s.empty else "-"),
+                Jenis_Dominan=("Error_Clean", dominant_with_count),
                 Zona_Utama=("Zona_Clean", lambda s: s.value_counts().index[0] if not s.empty else "-")
-            ).sort_values(by=["Total_Kasus", "Selisih_Box"], ascending=[False, False]).head(10)
+            ).sort_values(by=["Total_Kasus", "Selisih_Box"], ascending=[False, False]).reset_index(drop=True)
+            ranking_all.insert(0, "Rank", range(1, len(ranking_all) + 1))
 
+            st.markdown(f"**🔟 Grafik Top 10 Picker Error — {period_title}**")
+            top10_chart = ranking_all.head(10)
             items_p = [{
-                "label": r["Picker_Clean"][:16],
+                "label": str(r["Picker_Clean"])[:16],
                 "value": float(r["Total_Kasus"]),
                 "header": fmt_num(r["Total_Kasus"]),
-                "color": "#e11d48"
-            } for _, r in top10.iterrows()]
-            render_picking_3d_bars(items_p, color_hex="#e11d48", chart_id="ep_top10")
+                "color": "#e11d48",
+                "tooltip": f"#{r['Rank']} {r['Picker_Clean']}: {r['Total_Kasus']} Kasus ({r['Jenis_Dominan']})"
+            } for _, r in top10_chart.iterrows()]
+            render_picking_3d_bars(items_p, color_hex="#e11d48", chart_id="ep_top10_v2")
 
-            top10["Selisih_Box"] = top10["Selisih_Box"].apply(lambda x: f"{fmt_num(x)} Box")
-            top10.columns = ["Nama Picker", "Frekuensi Salah", "Total Selisih Qty", "Tipe Dominan", "Zona Dominan"]
-            st.dataframe(top10, hide_index=True, use_container_width=True)
+            st.markdown(f"**📋 Daftar Lengkap Picker dengan Error ({len(ranking_all)} Orang — {period_title})**")
+            disp_rank = ranking_all.copy()
+            disp_rank["Selisih_Box"] = disp_rank["Selisih_Box"].apply(lambda x: f"{fmt_num(x)} Box")
+            disp_rank.columns = ["#", "Nama Picker", "Jumlah Error", "Total Qty", "Dominant Error", "Zona"]
+            st.dataframe(disp_rank, hide_index=True, use_container_width=True)
 
         c_et, c_zn = st.columns(2)
         with c_et:
-            st.markdown("**📌 Rincian Jenis Kesalahan**")
-            grp_et = df_f.groupby("Error_Clean", as_index=False).agg(Kasus=("Picker_Clean", "count"), Box=("Qty_Abs", "sum")).sort_values("Kasus", ascending=False)
-            grp_et["Box"] = grp_et["Box"].apply(fmt_num)
-            st.dataframe(grp_et, hide_index=True, use_container_width=True)
+            st.markdown("**📌 Komposisi Error Types**")
+            grp_et = df_f.groupby("Error_Clean", as_index=False).agg(
+                Kasus=("Error_Clean", "count"),
+                Qty=("Qty_Abs", "sum")
+            ).sort_values("Kasus", ascending=False)
+            grp_et["Porsi"] = grp_et["Kasus"].apply(lambda c: f"{(c / total_kasus * 100):.0f}%")
+            grp_et["Qty"] = grp_et["Qty"].apply(lambda q: f"{fmt_num(q)} Unit")
+            st.dataframe(grp_et[["Error_Clean", "Kasus", "Porsi", "Qty"]], hide_index=True, use_container_width=True)
+
         with c_zn:
-            st.markdown("**📍 Top Zona Rawan Error**")
-            grp_zn = df_f[df_f["Zona_Clean"] != "-"].groupby("Zona_Clean", as_index=False).agg(Kasus=("Picker_Clean", "count"), Box=("Qty_Abs", "sum")).sort_values("Kasus", ascending=False).head(8)
-            grp_zn["Box"] = grp_zn["Box"].apply(fmt_num)
+            st.markdown("**📍 Zona Paling Rawan Error**")
+            grp_zn = df_f[df_f["Zona_Clean"] != "-"].groupby("Zona_Clean", as_index=False).agg(
+                Kasus=("Error_Clean", "count"),
+                Qty=("Qty_Abs", "sum")
+            ).sort_values("Kasus", ascending=False).head(10)
+            grp_zn["Qty"] = grp_zn["Qty"].apply(lambda q: f"{fmt_num(q)} Unit")
             st.dataframe(grp_zn, hide_index=True, use_container_width=True)
 
-    with t_imp:
-        st.markdown("**🌟 Picker yang Membaik (Penurunan Error Minggu Ini & Bulan Ini)**")
-        weeks_sorted = sorted(df_all["Week_Start"].unique().tolist())
-        if len(weeks_sorted) >= 2:
-            w_curr, w_prev = weeks_sorted[-1], weeks_sorted[-2]
-            st.caption(f"Perbandingan Mingguan: **Minggu {w_prev.strftime('%d/%m')}** vs **Minggu {w_curr.strftime('%d/%m/%Y')}**")
-            df_imp_w = compute_improvement_table(df_all, "Week_Start", w_curr, w_prev, "Minggu Ini", "Minggu Lalu")
-            if not df_imp_w.empty:
-                st.dataframe(df_imp_w, hide_index=True, use_container_width=True)
+    # TAB 2: PERBANDINGAN NAIK vs IMPROVE (TIDAK ADA LAGI NAMA YANG HILANG!)
+    with t_eval:
+        if len(weeks_desc) >= 2:
+            if filter_mode == "Mingguan (Per Week)":
+                idx_w = weeks_desc.index(sel_wk)
+                w_curr = sel_wk
+                w_prev = weeks_desc[idx_w + 1] if idx_w + 1 < len(weeks_desc) else weeks_desc[-1]
             else:
-                st.info("Belum ada penurunan kasus pada perbandingan 2 minggu terakhir.")
-        else:
-            st.info("Data baru mencakup 1 minggu aktif, perbandingan mingguan akan muncul otomatis saat minggu berikutnya terisi.")
+                w_curr, w_prev = weeks_desc[0], weeks_desc[1]
+
+            if w_curr != w_prev:
+                lbl_wc = f"Mgg {w_curr.strftime('%d/%m')}"
+                lbl_wp = f"Mgg {w_prev.strftime('%d/%m')}"
+                st.markdown(f"**📅 Evaluasi Mingguan: {format_week_badge(w_prev)} vs {format_week_badge(w_curr)}**")
+                df_imp_w, df_inc_w = compute_period_comparison(df_all, "Week_Start", w_curr, w_prev, lbl_wc, lbl_wp)
+
+                col_inc, col_imp = st.columns(2)
+                with col_inc:
+                    st.markdown(f"**🚨 Kasus Naik / Tetap / Baru ({len(df_inc_w)} Orang)**")
+                    if not df_inc_w.empty:
+                        st.dataframe(df_inc_w, hide_index=True, use_container_width=True)
+                    else:
+                        st.success("Tidak ada kenaikan kasus minggu ini.")
+                with col_imp:
+                    st.markdown(f"**🌟 Paling Improve / Kasus Turun ({len(df_imp_w)} Orang)**")
+                    if not df_imp_w.empty:
+                        st.dataframe(df_imp_w, hide_index=True, use_container_width=True)
+                    else:
+                        st.info("Belum ada penurunan kasus.")
+            else:
+                st.info("Ini adalah minggu paling awal di database, belum ada minggu sebelumnya untuk dibandingkan.")
 
         st.markdown("---")
-        months_sorted = sorted(df_all["Month_Period"].unique().tolist())
-        if len(months_sorted) >= 2:
-            m_curr, m_prev = months_sorted[-1], months_sorted[-2]
-            lbl_mc = f"{MONTH_NAMES_ID.get(m_curr.month, '')} {m_curr.year}"
-            lbl_mp = f"{MONTH_NAMES_ID.get(m_prev.month, '')} {m_prev.year}"
-            st.caption(f"Perbandingan Bulanan: **{lbl_mp}** vs **{lbl_mc}**")
-            df_imp_m = compute_improvement_table(df_all, "Month_Period", m_curr, m_prev, lbl_mc, lbl_mp)
-            if not df_imp_m.empty:
-                st.dataframe(df_imp_m, hide_index=True, use_container_width=True)
-            else:
-                st.info("Belum ada penurunan kasus pada perbandingan 2 bulan terakhir.")
-        else:
-            st.info("Data baru mencakup 1 bulan aktif.")
+        if len(months_desc) >= 2:
+            m_curr, m_prev = months_desc[0], months_desc[1]
+            lbl_mc = f"{MONTH_SHORT_ID.get(m_curr.month, '')} {m_curr.year}"
+            lbl_mp = f"{MONTH_SHORT_ID.get(m_prev.month, '')} {m_prev.year}"
+            st.markdown(f"**🗓️ Evaluasi Bulanan: {lbl_mp} vs {lbl_mc}**")
+            df_imp_m, df_inc_m = compute_period_comparison(df_all, "Month_Period", m_curr, m_prev, lbl_mc, lbl_mp)
 
+            cm1, cm2 = st.columns(2)
+            with cm1:
+                st.markdown(f"**🚨 Naik / Tetap Bulan Ini ({len(df_inc_m)} Orang)**")
+                if not df_inc_m.empty:
+                    st.dataframe(df_inc_m, hide_index=True, use_container_width=True)
+            with cm2:
+                st.markdown(f"**🌟 Paling Improve Bulan Ini ({len(df_imp_m)} Orang)**")
+                if not df_imp_m.empty:
+                    st.dataframe(df_imp_m, hide_index=True, use_container_width=True)
+
+    # TAB 3: ZERO ERROR (SELARAS 17 ZERO IN WEEK DARI 41 ROSTER)
     with t_zero:
-        st.markdown(f"**🏆 Karyawan Operasional Tanpa Salah Picking ({len(zero_error_names)} Orang di Periode Ini)**")
-        st.caption("Disandingkan dari daftar personel zona/picker di tab `IDENTITAS` & `PENCAPAIAN` yang mencatat 0 kesalahan pada rentang tanggal terpilih.")
-        if zero_error_names:
-            df_zero = pd.DataFrame({"No": range(1, len(zero_error_names) + 1), "Nama Karyawan": zero_error_names, "Catatan Error": ["✅ 0 Kesalahan"] * len(zero_error_names)})
-            st.dataframe(df_zero, hide_index=True, use_container_width=True)
+        st.markdown(f"**🛡️ Picker Tanpa Kesalahan pada {period_title} ({len(zero_in_period_names)} dari {total_roster_cnt} Roster Picker)**")
+        if zero_in_period_names:
+            df_z = pd.DataFrame({
+                "No": range(1, len(zero_in_period_names) + 1),
+                "Nama Picker": zero_in_period_names,
+                "Status Periode": ["✅ 0 Errors"] * len(zero_in_period_names)
+            })
+            st.dataframe(df_z, hide_index=True, use_container_width=True)
         else:
-            st.info("Tidak ditemukan daftar pembanding di tab IDENTITAS / PENCAPAIAN.")
+            st.info("Seluruh roster picker tercatat minimal 1 kesalahan pada rentang waktu ini (0 Zero Error).")
 
-    with t_spv:
-        df_chk_filled = df_f[~df_f["Checker_Clean"].isin(["", "-"])]
-        c_s1, c_s2 = st.columns(2)
-        with c_s1:
-            st.markdown("**✅ Pengawas / Checker Aktif Mencatat**")
-            if not df_chk_filled.empty:
-                grp_chk = df_chk_filled.groupby("Checker_Clean", as_index=False).agg(Temuan_Dicatat=("Picker_Clean", "count")).sort_values("Temuan_Dicatat", ascending=False)
-                grp_chk.columns = ["Nama Checker / Pengawas", "Jumlah Catatan"]
-                st.dataframe(grp_chk, hide_index=True, use_container_width=True)
-            else:
-                st.warning("Kolom `CHECKER` pada periode ini masih kosong semua di Google Sheet.")
+        st.caption(f"📌 *Never on Error List (All-Time di tab IDENTITAS Zona non-Packer): **{len(never_error_extra)} Orang***" + (f" — {', '.join(sorted(never_error_extra.values()))}" if never_error_extra else ""))
 
-        with c_s2:
-            st.markdown("**⏳ Pengawas Belum / Tidak Aktif Mencatat**")
-            active_chk_lower = {c.lower() for c in df_chk_filled["Checker_Clean"].unique()}
-            inactive_checkers = sorted([disp for k_low, disp in checkers_pool.items() if k_low not in active_chk_lower])
-            if inactive_checkers:
-                st.dataframe(pd.DataFrame({"Pengawas / Checker (0 Catatan)": inactive_checkers}), hide_index=True, use_container_width=True)
+    # TAB 4: CHECKER AUDIT (16 CHECKER RESMI + PEMISAHAN 'OPSI 25' / INVALID RECORD)
+    with t_chk:
+        df_valid_chk = df_f[df_f["Checker_Clean"] != ""]
+        chk_counts = df_valid_chk["Checker_Clean"].value_counts()
+
+        c_ca1, c_ca2 = st.columns(2)
+        with c_ca1:
+            st.markdown(f"**✅ Checker Aktif Mencatat ({len(chk_counts)} Orang)**")
+            if not chk_counts.empty:
+                df_ca = chk_counts.reset_index()
+                df_ca.columns = ["Nama Checker", "Temuan Dicatat"]
+                st.dataframe(df_ca, hide_index=True, use_container_width=True)
             else:
-                st.success("Seluruh pengawas terdaftar sudah aktif mencatat.")
+                st.warning("Belum ada nama Checker valid pada periode ini.")
+
+        with c_ca2:
+            st.markdown(f"**⏳ Checker Tidak Aktif / 0 Catatan ({len(inactive_official_chk)} Orang)**")
+            if inactive_official_chk:
+                st.dataframe(
+                    pd.DataFrame({"Checker Terdaftar (0 Input)": sorted(inactive_official_chk)}),
+                    hide_index=True,
+                    use_container_width=True
+                )
+            else:
+                st.success("Seluruh Checker resmi aktif mencatat pada periode ini!")
+
+        if not df_invalid_records.empty:
+            with st.expander(f"📋 Error Checking / Data Input Perlu Dirapikan ({len(df_invalid_records)} Baris — misal 'Opsi 25' atau Wavepick 0000)"):
+                show_inv = pd.DataFrame({
+                    "Tanggal": df_invalid_records["DT"].dt.strftime("%d/%m/%Y %H:%M"),
+                    "Picker": df_invalid_records["Picker_Clean"],
+                    "Error": df_invalid_records["Error_Clean"],
+                    "Wavepick": df_invalid_records["Wavepick_Clean"],
+                    "Isi Checker": df_invalid_records["Checker_Raw"].replace("", "(Kosong)")
+                })
+                st.dataframe(show_inv, hide_index=True, use_container_width=True)
+
+    # TAB 5: GRAFIK TREN HARIAN / MINGGUAN / BULANAN
+    with t_trend:
+        gran = st.radio(
+            "Skala Tren:",
+            ["Minggu ke Minggu", "Hari ke Hari (Periode Terpilih)", "Bulan ke Bulan"],
+            horizontal=True,
+            key="ep_trend_gran_v2"
+        )
+        if gran == "Minggu ke Minggu":
+            grp_w = df_all.groupby("Week_Start", as_index=False).agg(Kasus=("Error_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Week_Start").tail(12)
+            items_w = [{
+                "label": f"W{r['Week_Start'].isocalendar().week} ({r['Week_Start'].strftime('%d/%m')})",
+                "value": float(r["Kasus"]),
+                "header": fmt_num(r["Kasus"]),
+                "tooltip": f"{format_week_badge(r['Week_Start'])}: {r['Kasus']} Kasus ({fmt_num(r['Qty'])} Unit)"
+            } for _, r in grp_w.iterrows()]
+            render_picking_3d_bars(items_w, color_hex="#2563eb", chart_id="ep_tr_wk")
+
+        elif gran == "Hari ke Hari (Periode Terpilih)":
+            grp_d = df_f.groupby("Date_Only", as_index=False).agg(Kasus=("Error_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Date_Only")
+            items_d = [{
+                "label": r["Date_Only"].strftime("%d/%m"),
+                "value": float(r["Kasus"]),
+                "header": fmt_num(r["Kasus"]),
+                "tooltip": f"{r['Date_Only'].strftime('%d/%m/%Y')}: {r['Kasus']} Kasus ({fmt_num(r['Qty'])} Unit)"
+            } for _, r in grp_d.iterrows()]
+            render_picking_3d_bars(items_d, color_hex="#dc2626", chart_id="ep_tr_dy")
+
+        else:
+            grp_m = df_all.groupby("Month_Period", as_index=False).agg(Kasus=("Error_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Month_Period")
+            items_m = [{
+                "label": f"{MONTH_SHORT_ID.get(r['Month_Period'].month, '')} {r['Month_Period'].year}",
+                "value": float(r["Kasus"]),
+                "header": fmt_num(r["Kasus"]),
+                "tooltip": f"{MONTH_NAMES_ID.get(r['Month_Period'].month, '')} {r['Month_Period'].year}: {r['Kasus']} Kasus"
+            } for _, r in grp_m.iterrows()]
+            render_picking_3d_bars(items_m, color_hex="#7c3aed", chart_id="ep_tr_mo")
 
 # =========================================================================
-# KONTEKS PINTAR UNTUK CHATBOT AI (ERROR PICKING + ULANG TAHUN IDENTITAS)
+# KONTEKS PINTAR UNTUK CHATBOT AI (ULANG TAHUN + ANALISA MINGGUAN PER NAMA)
 # =========================================================================
 def get_identitas_birthday_and_self_context(df_identitas, query_str, user_nik, user_nama):
     if df_identitas.empty:
@@ -452,7 +753,6 @@ def get_identitas_birthday_and_self_context(df_identitas, query_str, user_nik, u
     parts = []
 
     df_id = df_identitas.copy()
-    # Bersihkan kolom nomor dokumen sensitif kecuali diminta khusus
     if not any(k in q_low for k in ["ktp", "bpjs"]):
         drop_c = [c for c in df_id.columns if any(p in c.lower() for p in ["ktp", "bpjs"])]
         if drop_c:
@@ -464,21 +764,18 @@ def get_identitas_birthday_and_self_context(df_identitas, query_str, user_nik, u
 
     df_id[nik_col] = df_id[nik_col].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
 
-    # 1. Jika pengguna menyebut kata ganti diri sendiri ("saya", "aku", "gue")
     if any(re.search(rf'\b{w}\b', q_low) for w in ["saya", "aku", "gue", "pribadi"]):
         me_df = df_id[df_id[nik_col] == str(user_nik).strip()]
         if not me_df.empty:
             parts.append(f"\n--- DATA PROFIL PENGGUNA YANG SEDANG LOGIN ({user_nama} / NIK {user_nik}) ---\n" + df_to_md(me_df))
 
-    # 2. Jika pengguna menanyakan Ulang Tahun / Kelahiran berdasarkan bulan atau hari ini
     if dob_col and any(k in q_low for k in ["ulang tahun", "ultah", "lahir", "kelahiran", "birthday"]):
         wib_now = datetime.now(timezone(timedelta(hours=7))).date()
         parsed_dob = parse_mixed_dates(df_id[dob_col])
         df_id["_dob_dt"] = parsed_dob
         valid_dob = df_id[df_id["_dob_dt"].notna()].copy()
 
-        target_month = None
-        target_day = None
+        target_month, target_day = None, None
         for m_word, m_idx in MONTH_LOOKUP_ID.items():
             if re.search(rf'\b{m_word}\b', q_low):
                 target_month = m_idx
@@ -516,73 +813,116 @@ def get_identitas_birthday_and_self_context(df_identitas, query_str, user_nik, u
     return "\n".join(parts)
 
 def get_error_picking_ai_context(df_err_raw, df_identitas, df_pencapaian, query_str=""):
-    bundle = prepare_picking_Analytics_data(df_err_raw, df_identitas, df_pencapaian)
+    bundle = prepare_picking_analytics_data(df_err_raw, df_identitas, df_pencapaian)
     if not bundle:
         return "\n--- DATA ERROR PICKING: Tab kosong atau tidak ditemukan ---\n"
 
     df_all = bundle["df"]
-    pickers_pool = bundle["pickers_pool"]
-    checkers_pool = bundle["checkers_pool"]
+    pickers_roster = bundle["pickers_roster"]
+    checkers_roster = bundle["checkers_roster"]
+    q_low = str(query_str).lower()
+
+    weeks_desc = sorted(df_all["Week_Start"].unique().tolist(), reverse=True)
+    months_desc = sorted(df_all["Month_Period"].unique().tolist(), reverse=True)
+    curr_wk = weeks_desc[0]
+    prev_wk = weeks_desc[1] if len(weeks_desc) >= 2 else None
+    curr_mo = months_desc[0]
+
+    df_curr_wk = df_all[df_all["Week_Start"] == curr_wk]
+    df_curr_mo = df_all[df_all["Month_Period"] == curr_mo]
 
     lines = [
-        "\n--- ANALISA LENGKAP DATA ERROR PICKING DC MARUNDA ---",
-        f"Total Keseluruhan Catatan: {len(df_all)} Kasus | Total Selisih Qty: {fmt_num(df_all['Qty_Abs'].sum())} Box | Rentang Data: {df_all['Date_Only'].min().strftime('%d/%m/%Y')} s/d {df_all['Date_Only'].max().strftime('%d/%m/%Y')}"
+        "\n--- ANALISA LENGKAP & AKURAT ERROR PICKING DC MARUNDA ---",
+        f"Total Semua Minggu (All Weeks): {len(df_all)} Kasus | Roster Picker: {len(pickers_roster)} Orang | Minggu Aktif Terbaru: {format_week_badge(curr_wk)} ({len(df_curr_wk)} Kasus)"
     ]
 
-    # Rekap Bulanan
-    grp_m = df_all.groupby("Month_Period", as_index=False).agg(Total_Kasus=("Picker_Clean", "count"), Total_Selisih_Box=("Qty_Abs", "sum")).sort_values("Month_Period")
-    grp_m["Bulan"] = grp_m["Month_Period"].apply(lambda p: f"{MONTH_NAMES_ID.get(p.month, '')} {p.year}")
-    grp_m["Total_Selisih_Box"] = grp_m["Total_Selisih_Box"].apply(lambda x: f"{fmt_num(x)} Box")
-    lines.append("\n[TREN ERROR PICKING PER BULAN]:\n" + df_to_md(grp_m[["Bulan", "Total_Kasus", "Total_Selisih_Box"]]))
+    # 1. DETEKSI NAMA SPESIFIK DI PERTANYAAN (CONTOH: "Samsul Huda minggu ini berapa kali?")
+    matched_people = []
+    for kl, disp_nm in pickers_roster.items():
+        name_parts = [p for p in kl.split() if len(p) >= 3]
+        if kl in q_low or (name_parts and all(p in q_low for p in name_parts[:2])):
+            matched_people.append(disp_nm)
 
-    # Rekap Mingguan (6 Minggu Terakhir)
-    grp_w = df_all.groupby("Week_Start", as_index=False).agg(Total_Kasus=("Picker_Clean", "count"), Total_Selisih_Box=("Qty_Abs", "sum")).sort_values("Week_Start").tail(6)
-    grp_w["Minggu_Mulai"] = grp_w["Week_Start"].apply(lambda d: d.strftime("%d/%m/%Y"))
-    grp_w["Total_Selisih_Box"] = grp_w["Total_Selisih_Box"].apply(lambda x: f"{fmt_num(x)} Box")
-    lines.append("\n[TREN ERROR PICKING MINGGUAN]:\n" + df_to_md(grp_w[["Minggu_Mulai", "Total_Kasus", "Total_Selisih_Box"]]))
+    for person_nm in matched_people[:3]:
+        p_all = df_all[df_all["Picker_Clean"].str.lower() == person_nm.lower()].sort_values("DT", ascending=False)
+        p_w_curr = p_all[p_all["Week_Start"] == curr_wk]
+        p_w_prev = p_all[p_all["Week_Start"] == prev_wk] if prev_wk else pd.DataFrame()
+        p_m_curr = p_all[p_all["Month_Period"] == curr_mo]
 
-    # Top 10 Sering Salah Picking
-    df_vp = df_all[df_all["Picker_Clean"] != ""]
-    if not df_vp.empty:
-        top10 = df_vp.groupby("Picker_Clean", as_index=False).agg(
-            Kasus=("Error_Clean", "count"),
-            Selisih_Box=("Qty_Abs", "sum"),
-            Tipe_Dominan=("Error_Clean", lambda s: s.value_counts().index[0]),
+        lines.append(
+            f"\n[DATA KHUSUS PICKER '{person_nm}']: "
+            f"Minggu Ini ({format_week_badge(curr_wk)}) = {len(p_w_curr)} KALI | "
+            + (f"Minggu Lalu ({format_week_badge(prev_wk)}) = {len(p_w_prev)} KALI | " if prev_wk else "")
+            + f"Bulan Ini ({MONTH_NAMES_ID.get(curr_mo.month, '')} {curr_mo.year}) = {len(p_m_curr)} KALI | "
+            f"Total All-Time = {len(p_all)} KALI."
+        )
+        if not p_all.empty:
+            rec_logs = pd.DataFrame({
+                "Waktu": p_all["DT"].head(12).dt.strftime("%d/%m/%Y %H:%M"),
+                "Error_Type": p_all["Error_Clean"].head(12),
+                "Wavepick": p_all["Wavepick_Clean"].head(12),
+                "Produk": p_all["Desc_Clean"].head(12),
+                "Qty": p_all["Qty_Abs"].head(12).apply(fmt_num),
+                "Checker": p_all["Checker_Raw"].head(12).replace("", "-")
+            })
+            lines.append(f"[12 CATATAN TERBARU '{person_nm}']:\n" + df_to_md(rec_logs))
+
+    # 2. REKAP LENGKAP MINGGU INI (WEEK TERBARU - SEMUA PICKER YANG SALAH & ZERO ERROR)
+    df_cw_p = df_curr_wk[df_curr_wk["Picker_Clean"] != ""]
+    if not df_cw_p.empty:
+        cw_rank = df_cw_p.groupby("Picker_Clean", as_index=False).agg(
+            Kasus_Minggu_Ini=("Error_Clean", "count"),
+            Total_Qty=("Qty_Abs", "sum"),
+            Dominant=("Error_Clean", dominant_with_count),
             Zona=("Zona_Clean", lambda s: s.value_counts().index[0])
-        ).sort_values(["Kasus", "Selisih_Box"], ascending=[False, False]).head(10)
-        top10["Selisih_Box"] = top10["Selisih_Box"].apply(lambda x: f"{fmt_num(x)} Box")
-        lines.append("\n[TOP 10 PICKER PALING SERING SALAH PICKING]:\n" + df_to_md(top10))
+        ).sort_values(["Kasus_Minggu_Ini", "Total_Qty"], ascending=[False, False])
+        cw_rank["Total_Qty"] = cw_rank["Total_Qty"].apply(fmt_num)
+        lines.append(f"\n[PERINGKAT LENGKAP PICKER ERROR MINGGU INI — {format_week_badge(curr_wk)} (TOTAL {len(df_curr_wk)} KASUS, {len(cw_rank)} PICKER)]:\n" + df_to_md(cw_rank))
 
-    # Most Improved Mingguan & Bulanan
-    weeks_s = sorted(df_all["Week_Start"].unique().tolist())
-    if len(weeks_s) >= 2:
-        imp_w = compute_improvement_table(df_all, "Week_Start", weeks_s[-1], weeks_s[-2], "Minggu_Ini", "Minggu_Lalu")
+        cw_err_low = {p.lower() for p in df_cw_p["Picker_Clean"].unique()}
+        cw_zero = sorted([disp for kl, disp in pickers_roster.items() if kl not in cw_err_low])
+        lines.append(f"\n[ZERO ERROR MINGGU INI ({len(cw_zero)} DARI {len(pickers_roster)} ROSTER PICKER)]:\n" + ", ".join(cw_zero))
+
+    # 3. PERBANDINGAN NAIK vs IMPROVE MINGGU INI
+    if prev_wk:
+        imp_w, inc_w = compute_period_comparison(df_all, "Week_Start", curr_wk, prev_wk, "Minggu_Ini", "Minggu_Lalu")
+        if not inc_w.empty:
+            lines.append(f"\n[PICKER KASUS NAIK / TERTINGGI MINGGU INI ({format_week_badge(curr_wk)})]:\n" + df_to_md(inc_w.head(12)))
         if not imp_w.empty:
-            lines.append(f"\n[PICKER PALING IMPROVE MINGGU INI ({weeks_s[-1].strftime('%d/%m/%Y')})]:\n" + df_to_md(imp_w.head(10)))
+            lines.append(f"\n[PICKER PALING IMPROVE / KASUS TURUN MINGGU INI]:\n" + df_to_md(imp_w.head(12)))
 
-    months_s = sorted(df_all["Month_Period"].unique().tolist())
-    if len(months_s) >= 2:
-        imp_m = compute_improvement_table(df_all, "Month_Period", months_s[-1], months_s[-2], "Bulan_Ini", "Bulan_Lalu")
-        if not imp_m.empty:
-            lines.append("\n[PICKER PALING IMPROVE BULAN INI]:\n" + df_to_md(imp_m.head(10)))
+    # 4. TREN MINGGUAN & BULANAN
+    grp_w = df_all.groupby("Week_Start", as_index=False).agg(Total_Kasus=("Error_Clean", "count"), Total_Qty=("Qty_Abs", "sum")).sort_values("Week_Start", ascending=False).head(8)
+    grp_w["Minggu"] = grp_w["Week_Start"].apply(format_week_badge)
+    grp_w["Total_Qty"] = grp_w["Total_Qty"].apply(fmt_num)
+    lines.append("\n[REKAP TREN 8 MINGGU TERAKHIR]:\n" + df_to_md(grp_w[["Minggu", "Total_Kasus", "Total_Qty"]]))
 
-    # Zero Error Pickers
-    err_low = {p.lower() for p in df_vp["Picker_Clean"].unique()}
-    zero_list = sorted([disp for kl, disp in pickers_pool.items() if kl not in err_low])
-    if zero_list:
-        lines.append(f"\n[KARYAWAN ZERO ERROR / TIDAK PERNAH SALAH PICKING ({len(zero_list)} ORANG)]:\n" + ", ".join(zero_list[:35]))
+    grp_m = df_all.groupby("Month_Period", as_index=False).agg(Total_Kasus=("Error_Clean", "count"), Total_Qty=("Qty_Abs", "sum")).sort_values("Month_Period")
+    grp_m["Bulan"] = grp_m["Month_Period"].apply(lambda p: f"{MONTH_NAMES_ID.get(p.month, '')} {p.year}")
+    grp_m["Total_Qty"] = grp_m["Total_Qty"].apply(fmt_num)
+    lines.append("\n[REKAP TREN BULANAN]:\n" + df_to_md(grp_m[["Bulan", "Total_Kasus", "Total_Qty"]]))
 
-    # Pengawas / Checker Aktif vs Tidak Aktif
-    df_chk = df_all[~df_all["Checker_Clean"].isin(["", "-"])]
-    if not df_chk.empty:
-        grp_c = df_chk.groupby("Checker_Clean", as_index=False).agg(Temuan=("Picker_Clean", "count")).sort_values("Temuan", ascending=False)
-        lines.append("\n[PENGAWAS / CHECKER AKTIF MENCATAT KESALAHAN]:\n" + df_to_md(grp_c))
-    else:
-        lines.append("\n[STATUS KOLOM CHECKER]: Kolom CHECKER di sheet ERROR PICKING saat ini masih kosong/belum diisi nama pengawas.")
+    # 5. TOP 10 BULAN INI & ALL-TIME
+    df_cm_p = df_curr_mo[df_curr_mo["Picker_Clean"] != ""]
+    if not df_cm_p.empty:
+        top_mo = df_cm_p.groupby("Picker_Clean", as_index=False).agg(Kasus_Bulan_Ini=("Error_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Kasus_Bulan_Ini", ascending=False).head(10)
+        top_mo["Qty"] = top_mo["Qty"].apply(fmt_num)
+        lines.append(f"\n[TOP 10 PICKER ERROR BULAN {MONTH_NAMES_ID.get(curr_mo.month, '').upper()} {curr_mo.year}]:\n" + df_to_md(top_mo))
 
-    act_c_low = {c.lower() for c in df_chk["Checker_Clean"].unique()}
-    inact_c = sorted([disp for kl, disp in checkers_pool.items() if kl not in act_c_low])
-    if inact_c:
-        lines.append(f"\n[DAFTAR PENGAWAS/CHECKER DENGAN 0 CATATAN ({len(inact_c)} ORANG)]:\n" + ", ".join(inact_c[:25]))
+    df_all_p = df_all[df_all["Picker_Clean"] != ""]
+    if not df_all_p.empty:
+        top_all = df_all_p.groupby("Picker_Clean", as_index=False).agg(Kasus_All_Time=("Error_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Kasus_All_Time", ascending=False).head(10)
+        top_all["Qty"] = top_all["Qty"].apply(fmt_num)
+        lines.append("\n[TOP 10 PICKER ERROR SEPANJANG WAKTU (ALL WEEKS)]:\n" + df_to_md(top_all))
+
+    # 6. KEAKTIFAN CHECKER MINGGU INI (16 CHECKER RESMI)
+    cw_chk = df_curr_wk[df_curr_wk["Checker_Clean"] != ""]
+    act_cw_low = {c.lower() for c in cw_chk["Checker_Clean"].unique()}
+    inact_cw = sorted([disp for kl, (disp, _) in checkers_roster.items() if kl not in act_cw_low])
+    if not cw_chk.empty:
+        grp_c = cw_chk.groupby("Checker_Clean", as_index=False).agg(Catatan_Minggu_Ini=("Error_Clean", "count")).sort_values("Catatan_Minggu_Ini", ascending=False)
+        lines.append(f"\n[CHECKER AKTIF MINGGU INI ({len(grp_c)} ORANG)]:\n" + df_to_md(grp_c))
+    if inact_cw:
+        lines.append(f"\n[CHECKER TIDAK AKTIF / 0 CATATAN MINGGU INI ({len(inact_cw)} ORANG)]:\n" + ", ".join(inact_cw))
 
     return "\n".join(lines)
