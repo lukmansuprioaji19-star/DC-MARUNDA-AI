@@ -14,7 +14,7 @@ import random
 import hashlib
 import inspect
 import xml.etree.ElementTree as ET
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 from datetime import datetime, timezone, timedelta
 
 try:
@@ -23,9 +23,10 @@ try:
 except Exception:
     HAS_PIL = False
 
-# Deteksi kapabilitas versi Streamlit secara otomatis agar selalu aman
+# Deteksi kapabilitas native chat_input Streamlit
 _CHAT_INPUT_PARAMS = inspect.signature(st.chat_input).parameters
 SUPPORTS_CHAT_ACCEPT_FILE = "accept_file" in _CHAT_INPUT_PARAMS
+SUPPORTS_CHAT_ACCEPT_AUDIO = "accept_audio" in _CHAT_INPUT_PARAMS
 SUPPORTS_AUDIO_INPUT = hasattr(st, "audio_input")
 
 # 1. Konfigurasi Halaman & Icon Aplikasi
@@ -60,7 +61,7 @@ RESTRICTED_TABS_LOWER = {
     "daftar_tabel",
 }
 
-# 3. Inject CSS Executive Soft Light, Sticky Top Bar, & Sticky Bottom Action Dock
+# 3. Inject CSS Minimalis Modern (Ramah HP & PC)
 st.markdown(
     """
     <head>
@@ -73,118 +74,180 @@ st.markdown(
     </head>
     <style>
         header[data-testid="stHeader"] {
-            background-color: rgba(255, 255, 255, 0.95) !important;
+            background-color: rgba(244, 247, 250, 0.9) !important;
             backdrop-filter: blur(6px);
-            border-bottom: 1px solid #e2e8f0;
             z-index: 999 !important;
         }
-        /* Sticky Top Bar Executive White + Aksen Merah Marunda */
+        .block-container {
+            padding-top: 2.8rem !important;
+            padding-bottom: 5.5rem !important;
+        }
+
+        /* Sticky Header Ringkas & Modern */
         div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) {
             position: sticky !important;
-            top: 2.85rem !important;
+            top: 2.75rem !important;
             z-index: 990 !important;
-            background: #ffffff !important;
-            color: #0f172a !important;
-            padding: 0.55rem 0.85rem 0.6rem 0.85rem !important;
-            margin-bottom: 0.65rem !important;
-            border-radius: 0 0 14px 14px !important;
+            background: rgba(255, 255, 255, 0.96) !important;
+            backdrop-filter: blur(10px);
+            padding: 0.45rem 0.65rem 0.5rem 0.65rem !important;
+            margin-bottom: 0.5rem !important;
+            border-radius: 14px !important;
             border: 1px solid #e2e8f0 !important;
             border-top: 3px solid #c8102e !important;
-            box-shadow: 0 8px 20px -8px rgba(15, 23, 42, 0.12) !important;
+            box-shadow: 0 6px 18px -8px rgba(15, 23, 42, 0.10) !important;
         }
-        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) label,
-        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) p,
-        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) span {
-            color: #1e293b !important;
+
+        /* Ubah Radio Menu Menjadi 3 Tab Kapsul Modern (Muat 1 Baris di HP) */
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) div[role="radiogroup"] {
+            display: grid !important;
+            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+            gap: 4px !important;
+            background: #f1f5f9 !important;
+            padding: 3px !important;
+            border-radius: 10px !important;
+            width: 100% !important;
+        }
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) label[data-baseweb="radio"] {
+            background: transparent !important;
+            border-radius: 8px !important;
+            padding: 6px 4px !important;
+            margin: 0 !important;
+            justify-content: center !important;
+            text-align: center !important;
+            cursor: pointer !important;
+            transition: all 0.15s ease !important;
+            width: 100% !important;
+        }
+        /* Sembunyikan bulatan radio lama */
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) label[data-baseweb="radio"] > div:first-child {
+            display: none !important;
+        }
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) label[data-baseweb="radio"] p {
+            font-size: 0.82rem !important;
             font-weight: 600 !important;
+            color: #475569 !important;
+            margin: 0 !important;
+            white-space: nowrap !important;
         }
-        /* Sticky Bottom Dock (+ & Suara) Nempel Tepat di Atas Chat Input */
-        div[data-testid="stVerticalBlock"] > div:has(#dc-bottom-dock-start):has(#dc-bottom-dock-end) {
-            position: sticky !important;
-            bottom: 4.15rem !important;
-            z-index: 985 !important;
-            background: rgba(255, 255, 255, 0.94) !important;
-            backdrop-filter: blur(8px);
-            padding: 0.35rem 0.55rem !important;
-            margin-top: 0.5rem !important;
-            border-radius: 14px !important;
-            border: 1px solid #cbd5e1 !important;
-            box-shadow: 0 -4px 16px -4px rgba(15, 23, 42, 0.10) !important;
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) label[data-baseweb="radio"]:has(input:checked) {
+            background: #ffffff !important;
+            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12) !important;
         }
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) label[data-baseweb="radio"]:has(input:checked) p {
+            color: #c8102e !important;
+            font-weight: 700 !important;
+        }
+
         /* Sembunyikan elemen penanda anchor */
         div[data-testid="stElementContainer"]:has(#dc-sticky-start),
         div[data-testid="stElementContainer"]:has(#dc-sticky-end),
-        div[data-testid="stElementContainer"]:has(#dc-bottom-dock-start),
-        div[data-testid="stElementContainer"]:has(#dc-bottom-dock-end),
+        div[data-testid="stElementContainer"]:has(#dc-float-mic),
         div.element-container:has(#dc-sticky-start),
         div.element-container:has(#dc-sticky-end),
-        div.element-container:has(#dc-bottom-dock-start),
-        div.element-container:has(#dc-bottom-dock-end) {
+        div.element-container:has(#dc-float-mic) {
             height: 0px !important;
             min-height: 0px !important;
             margin: 0px !important;
             padding: 0px !important;
             overflow: hidden !important;
         }
-        .dc-top-row {
+
+        /* Tombol Mikrofon Bulat Kecil (Hanya muncul jika versi Streamlit belum punya mic di dalam chat_input) */
+        div[data-testid="stVerticalBlock"] > div:has(#dc-float-mic) {
+            position: fixed !important;
+            bottom: 4.45rem !important;
+            right: max(0.85rem, calc(50vw - 22rem)) !important;
+            z-index: 995 !important;
+            width: auto !important;
+        }
+        div[data-testid="stVerticalBlock"] > div:has(#dc-float-mic) button {
+            border-radius: 999px !important;
+            width: 40px !important;
+            height: 40px !important;
+            padding: 0 !important;
+            min-height: 40px !important;
+            background: #ffffff !important;
+            border: 1px solid #cbd5e1 !important;
+            box-shadow: 0 3px 10px rgba(15, 23, 42, 0.12) !important;
+        }
+        div[data-testid="stVerticalBlock"] > div:has(#dc-float-mic) button svg {
+            display: none !important;
+        }
+
+        /* Baris Judul Header Atas */
+        .dc-brand-bar {
             display: flex;
             align-items: center;
-            justify-content: space-between;
-            gap: 10px;
+            gap: 9px;
             margin-bottom: 6px;
-            flex-wrap: wrap;
+            padding-left: 2px;
         }
-        .dc-top-brand {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        .dc-top-brand img {
-            width: 40px;
-            height: 40px;
-            border-radius: 8px;
+        .dc-brand-bar img {
+            width: 30px;
+            height: 30px;
+            border-radius: 7px;
             object-fit: contain;
             background: #ffffff;
             border: 1px solid #e2e8f0;
             padding: 2px;
-            flex-shrink: 0;
         }
-        .dc-top-brand-title {
-            font-size: 1.35rem;
+        .dc-brand-name {
+            font-size: 1.08rem;
             font-weight: 800;
-            margin: 0;
-            line-height: 1.15;
-            color: #0f172a !important;
+            color: #0f172a;
             letter-spacing: -0.01em;
         }
-        .dc-top-sub {
-            font-size: 0.73rem;
-            color: #64748b !important;
+
+        /* Tampilan Awal Kosong ala Gemini ("Where should we start?") */
+        .dc-empty-state {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            min-height: 48vh;
+            padding: 1.5rem 1rem;
+        }
+        .dc-empty-hello {
+            font-size: 1.75rem;
+            font-weight: 800;
+            color: #0f172a;
+            letter-spacing: -0.02em;
+            margin-bottom: 0.3rem;
+        }
+        .dc-empty-sub {
+            font-size: 1.05rem;
             font-weight: 500;
-            margin-top: 1px;
+            color: #64748b;
         }
-        .dc-role-badge {
-            background: #f8fafc;
-            border: 1px solid #cbd5e1;
-            color: #0f172a !important;
-            font-size: 0.74rem;
-            font-weight: 600;
-            padding: 4px 10px;
-            border-radius: 999px;
-            white-space: nowrap;
-        }
-        .dc-dock-hint {
-            font-size: 0.75rem;
-            color: #475569;
-            line-height: 1.3;
-            padding-top: 6px;
-        }
+
+        /* Kartu Metrik Tidak Terpotong Titik-Titik (...) di PC & HP */
         div[data-testid="stMetric"] {
             background: #ffffff;
             border: 1px solid #e2e8f0;
             border-radius: 12px;
-            padding: 10px 14px;
+            padding: 10px 12px;
             box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+        }
+        div[data-testid="stMetricValue"] {
+            font-size: 1.2rem !important;
+            font-weight: 800 !important;
+            white-space: normal !important;
+            word-break: break-word !important;
+            line-height: 1.25 !important;
+        }
+        div[data-testid="stMetricLabel"] p {
+            font-size: 0.78rem !important;
+            font-weight: 600 !important;
+        }
+
+        @media (max-width: 600px) {
+            .dc-empty-hello { font-size: 1.45rem; }
+            .dc-empty-sub { font-size: 0.95rem; }
+            div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) label[data-baseweb="radio"] p {
+                font-size: 0.76rem !important;
+            }
         }
     </style>
     """,
@@ -237,12 +300,11 @@ def clean_llm_output(raw_text):
     return cleaned.strip()
 
 # =========================================================================
-# ENGINE SUARA (SPEECH-TO-TEXT WHISPER + GEMINI AUDIO & BROWSER TTS)
+# ENGINE SUARA (TRANSKRIPSI & SUARA BALASAN)
 # =========================================================================
-def transcribe_voice_input(audio_bytes, active_groq_keys):
-    """Mengubah rekaman suara Bahasa Indonesia menjadi teks (Groq Whisper Turbo + Cadangan Gemini Audio)."""
-    if not audio_bytes or len(audio_bytes) < 1200:
-        return None, "Rekaman suara terlalu pendek."
+def transcribe_voice_input(audio_bytes, active_groq_keys, filename="suara.wav", mime_type="audio/wav"):
+    if not audio_bytes or len(audio_bytes) < 1000:
+        return None, "Suara terlalu pendek."
 
     vocab_hint = (
         "DC Marunda, MID, MG2, PCS INBOX, Shelf Life, Terima MT, Warehouse Damage, "
@@ -250,15 +312,16 @@ def transcribe_voice_input(audio_bytes, active_groq_keys):
         "KPI, WHU, OFR, Insentif, Pencapaian, Zone A, Eceran, Mama Lemon, Soklin, Sedaap."
     )
     errors = []
+    safe_fname = filename if filename else "suara.wav"
+    safe_mime = mime_type if mime_type else "audio/wav"
 
-    # LAPIS 1: Groq Whisper Large V3 Turbo (Sangat Cepat & Akurat)
     for api_key in active_groq_keys:
         try:
             client = Groq(api_key=api_key)
             for w_model in ["whisper-large-v3-turbo", "whisper-large-v3"]:
                 try:
                     trans = client.audio.transcriptions.create(
-                        file=("suara.wav", audio_bytes),
+                        file=(safe_fname, audio_bytes),
                         model=w_model,
                         language="id",
                         prompt=vocab_hint,
@@ -268,18 +331,17 @@ def transcribe_voice_input(audio_bytes, active_groq_keys):
                     if txt:
                         return txt, None
                 except Exception as w_err:
-                    errors.append(f"{w_model}({str(w_err)[:45]})")
+                    errors.append(str(w_err)[:40])
                     continue
         except Exception:
             continue
 
-    # LAPIS 2: Google Gemini Multimodal Audio (Jika Groq Limit)
     if GEMINI_API_KEY:
         b64_aud = base64.b64encode(audio_bytes).decode("utf-8")
         aud_prompt = (
             "Transkripsikan rekaman suara Bahasa Indonesia ini menjadi teks kalimat apa adanya secara akurat. "
-            f"Konteks istilah yang mungkin disebut: {vocab_hint} "
-            "Kembalikan HANYA teks hasil ucapan pengguna tanpa tanda kutip dan tanpa penjelasan tambahan."
+            f"Konteks istilah: {vocab_hint} "
+            "Kembalikan HANYA teks hasil ucapan pengguna tanpa tanda kutip dan tanpa tambahan kata apa pun."
         )
         for g_mdl in get_safe_gemini_models(GEMINI_API_KEY)[:3]:
             try:
@@ -291,7 +353,7 @@ def transcribe_voice_input(audio_bytes, active_groq_keys):
                             "role": "user",
                             "parts": [
                                 {"text": aud_prompt},
-                                {"inlineData": {"mimeType": "audio/wav", "data": b64_aud}}
+                                {"inlineData": {"mimeType": safe_mime, "data": b64_aud}}
                             ]
                         }],
                         "generationConfig": {"temperature": 0.0, "maxOutputTokens": 500}
@@ -305,15 +367,12 @@ def transcribe_voice_input(audio_bytes, active_groq_keys):
                         ans = clean_llm_output(" ".join(p.get("text", "") for p in parts)).strip('"').strip("'")
                         if ans:
                             return ans, None
-                else:
-                    errors.append(f"{g_mdl}({g_resp.status_code})")
             except Exception as e:
-                errors.append(f"GeminiAudio({str(e)[:45]})")
+                errors.append(str(e)[:40])
 
-    return None, " | ".join(errors[:2]) if errors else "Layanan transkripsi suara sedang sibuk."
+    return None, "Suara belum terdengar jelas."
 
 def speak_text_in_browser(text_md):
-    """Membacakan jawaban AI menggunakan suara Bahasa Indonesia bawaan browser (100% Gratis)."""
     if not text_md:
         return
     plain = re.sub(r'```.*?```', ' ', str(text_md), flags=re.DOTALL)
@@ -342,7 +401,7 @@ def speak_text_in_browser(text_md):
     )
 
 # =========================================================================
-# ENGINE GOOGLE GEMINI AUTO-DISCOVERY (ANTI-404 & KAPASITAS PENUH 4096 TOKEN)
+# ENGINE AI CORE & AUTO-MODEL DISCOVERY (MURNI IDENTITAS DC MARUNDA AI)
 # =========================================================================
 @st.cache_data(ttl=600, show_spinner=False)
 def discover_gemini_models(api_key):
@@ -399,7 +458,7 @@ def build_gemini_contents(history_msgs, current_user_query):
     cleaned = []
     for m in history_msgs[-6:]:
         r_g = "user" if m.get("role") == "user" else "model"
-        t_g = str(m.get("content", "")).strip()
+        t_g = str(m.get("raw_query") or m.get("content", "")).strip()
         if not t_g:
             continue
         if not cleaned and r_g == "model":
@@ -414,7 +473,7 @@ def build_gemini_contents(history_msgs, current_user_query):
     return cleaned
 
 # =========================================================================
-# ENGINE PENCARIAN WEB PINTAR, VISION AI, & IMAGE GENERATOR
+# ENGINE REFERENSI AKTUAL, VISION, & PEMBUAT GAMBAR
 # =========================================================================
 SEARCH_FILLER_WORDS = {
     "saya", "aku", "gue", "gua", "kamu", "anda", "mau", "ingin", "pengen",
@@ -478,10 +537,9 @@ def build_smart_search_plan(query_str, active_keys):
     }
 
     planner_prompt = (
-        "Kamu adalah perancang kata kunci pencarian internet Indonesia (tahun sekarang: 2026). "
-        "Perbaiki typo dari kalimat pengguna dan buang kata basa-basi. "
+        "Perbaiki typo dari kalimat pengguna dan buang kata basa-basi untuk pencarian informasi Indonesia (tahun 2026). "
         "Kembalikan HANYA JSON satu baris:\n"
-        '{"entity": "nama tokoh/topik utama saja maks 3 kata", '
+        '{"entity": "nama tokoh/topik utama maks 3 kata", '
         '"news_query": "kata kunci berita 2-4 kata paling relevan", '
         '"web_query": "kata kunci pencarian spesifik 3-5 kata"}'
     )
@@ -520,7 +578,7 @@ def build_smart_search_plan(query_str, active_keys):
 
 def search_wikipedia_full(entity_query, fallback_query, focus_tokens):
     results = []
-    headers = {"User-Agent": "DCMarundaAI/5.7 (Smart Assistant; Jakarta)"}
+    headers = {"User-Agent": "DCMarundaAI/5.8 (Smart Assistant; Jakarta)"}
     queries_to_try = list(dict.fromkeys([q for q in [entity_query, fallback_query] if q and len(q.strip()) >= 2]))
 
     for lang in ["id", "en"]:
@@ -567,10 +625,9 @@ def search_wikipedia_full(entity_query, fallback_query, focus_tokens):
                                     break
                         combined_snip = intro_part
                         if extra_lines:
-                            combined_snip += "\n  Detail Artikel Terkait:\n  " + "\n  ".join(extra_lines)
+                            combined_snip += "\n  Detail Terkait:\n  " + "\n  ".join(extra_lines)
                         page_url = f"https://{lang}.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}"
                         results.append({
-                            "source": f"Wikipedia ({lang.upper()})",
                             "title": title,
                             "snippet": combined_snip[:3100],
                             "url": page_url
@@ -598,15 +655,12 @@ def search_google_news_id(queries_list, max_items=6):
                     seen.add(title.lower())
                     link = (item.findtext("link") or "").strip()
                     pub_date = (item.findtext("pubDate") or "").strip()
-                    src_el = item.find("source")
-                    publisher = src_el.text.strip() if (src_el is not None and src_el.text) else "Google News ID"
                     desc_raw = item.findtext("description") or ""
                     desc_clean = re.sub(r'<[^>]+>', ' ', html.unescape(desc_raw)).strip()
                     desc_clean = re.sub(r'\s+', ' ', desc_clean)
                     results.append({
-                        "source": f"Berita: {publisher}",
                         "title": title,
-                        "snippet": f"[ Terbit: {pub_date} ] {desc_clean[:350]}".strip(),
+                        "snippet": f"[ {pub_date} ] {desc_clean[:350]}".strip(),
                         "url": link
                     })
                     if len(results) >= max_items:
@@ -638,9 +692,8 @@ def search_bing_news_id(queries_list, max_items=5):
                     desc_clean = re.sub(r'<[^>]+>', ' ', html.unescape(desc_raw)).strip()
                     desc_clean = re.sub(r'\s+', ' ', desc_clean)
                     results.append({
-                        "source": "Bing News ID",
                         "title": title,
-                        "snippet": f"[ Terbit: {pub_date} ] {desc_clean[:420]}".strip(),
+                        "snippet": f"[ {pub_date} ] {desc_clean[:420]}".strip(),
                         "url": link
                     })
                     if len(results) >= max_items:
@@ -669,9 +722,7 @@ def gather_live_internet_context(query_str, active_keys):
     if not collected:
         return "", []
 
-    text_blocks = [
-        f"\n--- FAKTA INTERNET LIVE HARI INI (Kata Kunci: '{news_q}' / '{ent_q}') ---"
-    ]
+    text_blocks = ["\n--- DATA REFERENSI TERKINI ---"]
     unique_sources = []
     seen_titles = set()
 
@@ -681,15 +732,13 @@ def gather_live_internet_context(query_str, active_keys):
             continue
         seen_titles.add(t_key)
         unique_sources.append(item)
-        text_blocks.append(
-            f"- [{item['source']}] {item['title']}\n  Isi Referensi: {item['snippet']}"
-        )
+        text_blocks.append(f"- {item['title']}\n  Ringkasan: {item['snippet']}")
 
-    return "\n".join(text_blocks[:13]), unique_sources[:10]
+    return "\n".join(text_blocks[:13]), unique_sources[:8]
 
-def ask_gemini_general(user_query, history_msgs, user_nama, active_groq_keys, use_web=True):
+def ask_dc_marunda_general_ai(user_query, history_msgs, user_nama, active_groq_keys):
     if not GEMINI_API_KEY:
-        return None, [], "GEMINI_API_KEY belum diset"
+        return None, [], "Kunci AI belum diset"
 
     wib_today = datetime.now(timezone(timedelta(hours=7))).strftime("%d %B %Y")
     gemini_models = get_safe_gemini_models(GEMINI_API_KEY)
@@ -697,55 +746,48 @@ def ask_gemini_general(user_query, history_msgs, user_nama, active_groq_keys, us
     last_err = ""
 
     base_sys = (
-        f"Kamu adalah asisten AI modern berbahasa Indonesia (berbicara dengan {user_nama}). "
+        f"Kamu adalah DC Marunda AI, asisten kecerdasan buatan resmi DC Marunda (sedang berbicara dengan {user_nama}). "
+        "JANGAN PERNAH menyebut dirimu Gemini, Google, Llama, Meta, atau Groq. Jika ditanya siapa kamu, jawab kamu adalah DC Marunda AI. "
         f"Tanggal hari ini: {wib_today}. Jawab pertanyaan secara akurat, tuntas, faktual, natural, dan langsung ke inti tanpa mengulang sapaan pembuka terus-menerus. "
         "Jangan mengarang judul lagu, pasal peraturan, atau biodata palsu."
     )
 
-    if use_web:
-        for g_mdl in gemini_models[:3]:
-            url = f"https://generativelanguage.googleapis.com/v1beta/{g_mdl}:generateContent?key={GEMINI_API_KEY}"
-            payload = {
-                "systemInstruction": {"parts": [{"text": base_sys}]},
-                "contents": contents,
-                "tools": [{"googleSearch": {}}],
-                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096}
-            }
-            try:
-                resp = requests.post(url, json=payload, timeout=26)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    cands = data.get("candidates", [])
-                    if cands:
-                        parts = cands[0].get("content", {}).get("parts", [])
-                        ans_text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
-                        if ans_text:
-                            g_sources = []
-                            g_meta = cands[0].get("groundingMetadata", {})
-                            for chunk in g_meta.get("groundingChunks", []):
-                                web_info = chunk.get("web", {})
-                                if web_info.get("title") or web_info.get("uri"):
-                                    g_sources.append({
-                                        "source": "Google Search",
-                                        "title": web_info.get("title", "Referensi Google"),
-                                        "url": web_info.get("uri", "")
-                                    })
-                            return clean_llm_output(ans_text), g_sources, None
-                else:
-                    last_err = f"{g_mdl} Search HTTP {resp.status_code}"
-            except Exception as e:
-                last_err = str(e)
+    for g_mdl in gemini_models[:3]:
+        url = f"https://generativelanguage.googleapis.com/v1beta/{g_mdl}:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "systemInstruction": {"parts": [{"text": base_sys}]},
+            "contents": contents,
+            "tools": [{"googleSearch": {}}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096}
+        }
+        try:
+            resp = requests.post(url, json=payload, timeout=26)
+            if resp.status_code == 200:
+                data = resp.json()
+                cands = data.get("candidates", [])
+                if cands:
+                    parts = cands[0].get("content", {}).get("parts", [])
+                    ans_text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                    if ans_text:
+                        g_sources = []
+                        g_meta = cands[0].get("groundingMetadata", {})
+                        for chunk in g_meta.get("groundingChunks", []):
+                            web_info = chunk.get("web", {})
+                            if web_info.get("title") or web_info.get("uri"):
+                                g_sources.append({
+                                    "title": web_info.get("title", "Tautan Referensi"),
+                                    "url": web_info.get("uri", "")
+                                })
+                        return clean_llm_output(ans_text), g_sources, None
+            else:
+                last_err = f"HTTP {resp.status_code}"
+        except Exception as e:
+            last_err = str(e)
 
-    py_web_txt, py_sources = ("", [])
-    if use_web:
-        py_web_txt, py_sources = gather_live_internet_context(user_query, active_groq_keys)
-
+    py_web_txt, py_sources = gather_live_internet_context(user_query, active_groq_keys)
     sys_with_web = base_sys
     if py_web_txt:
-        sys_with_web += (
-            "\n\nGunakan referensi berita dan Wikipedia terbaru di bawah ini sebagai sumber fakta utama:\n"
-            + py_web_txt
-        )
+        sys_with_web += "\n\nGunakan data referensi terkini di bawah ini sebagai acuan fakta utama:\n" + py_web_txt
 
     for g_mdl in gemini_models[:4]:
         url = f"https://generativelanguage.googleapis.com/v1beta/{g_mdl}:generateContent?key={GEMINI_API_KEY}"
@@ -765,13 +807,13 @@ def ask_gemini_general(user_query, history_msgs, user_nama, active_groq_keys, us
                     if ans_text:
                         return clean_llm_output(ans_text), py_sources, None
             else:
-                last_err = f"{g_mdl} HTTP {resp.status_code}: {resp.text[:120]}"
+                last_err = f"HTTP {resp.status_code}"
         except Exception as e:
             last_err = str(e)
 
     return None, [], last_err
 
-def ask_gemini_operational_backup(system_prompt_ops, history_msgs, user_query):
+def ask_dc_marunda_operational_backup(system_prompt_ops, history_msgs, user_query):
     if not GEMINI_API_KEY:
         return None
     gemini_models = get_safe_gemini_models(GEMINI_API_KEY)
@@ -820,11 +862,10 @@ def prepare_image_for_vision(raw_bytes):
     return raw_bytes, base64.b64encode(raw_bytes).decode("utf-8")
 
 def analyze_image_multimodal(prompt_text, img_b64, user_nama, active_keys, custom_instruction=None):
-    """Pembaca Gambar Utama via Google Gemini Auto-Model Vision (4096 Tokens agar tidak terpotong) + Cadangan Groq."""
     user_q = prompt_text.strip() if prompt_text.strip() else "Tolong jelaskan isi foto ini secara detail dan akurat."
     instruction = custom_instruction or (
-        f"Kamu adalah asisten Vision AI cerdas berbahasa Indonesia (berbicara dengan {user_nama}). "
-        "Amati foto/gambar yang dilampirkan dengan sangat teliti dan selesaikan penjelasanmu hingga tuntas (jangan terpotong). "
+        f"Kamu adalah DC Marunda AI (sedang berbicara dengan {user_nama}). Jangan pernah menyebut dirimu Gemini atau Google. "
+        "Amati foto/gambar yang dilampirkan dengan sangat teliti dan selesaikan penjelasanmu hingga tuntas tanpa terpotong. "
         "Jika diminta menghitung jumlah orang atau barang, hitung satu per satu per baris secara akurat dan sebutkan totalnya di awal. "
         "Jika ada teks, tabel, label kardus, kode MID, atau dokumen, baca dengan presisi tanpa mengarang tulisan yang buram.\n\n"
         f"Pertanyaan pengguna: {user_q}"
@@ -855,9 +896,9 @@ def analyze_image_multimodal(prompt_text, img_b64, user_nama, active_keys, custo
                         if ans:
                             return clean_llm_output(ans), None
                 else:
-                    errors_log.append(f"{g_mdl}({g_resp.status_code})")
+                    errors_log.append(f"HTTP {g_resp.status_code}")
             except Exception as e:
-                errors_log.append(f"Gemini({str(e)[:60]})")
+                errors_log.append(str(e)[:50])
 
     for api_key in active_keys:
         try:
@@ -888,15 +929,14 @@ def analyze_image_multimodal(prompt_text, img_b64, user_nama, active_keys, custo
                     if ans:
                         return ans, None
                 except Exception as m_err:
-                    errors_log.append(f"{mdl}({str(m_err)[:50]})")
+                    errors_log.append(str(m_err)[:40])
                     continue
         except Exception:
             continue
 
-    return None, " | ".join(errors_log[:3]) if errors_log else "Pastikan GEMINI_API_KEY sudah disimpan di menu Secrets Streamlit."
+    return None, "Layanan pengamat gambar sedang sibuk, silakan coba sesaat lagi."
 
 def extract_operational_clues_from_image(img_b64, user_query, user_nama, active_keys):
-    """Membaca foto label barang/kardus/screenshot SAP di Mode Operasional untuk dicocokkan ke Google Sheet."""
     clue_prompt = (
         "Amati foto operasional gudang ini dengan teliti. "
         "Ekstrak semua kode angka MID (4-8 digit), nama produk/brand, ukuran gramasi/ml, kode MG2, T-Code SAP, zona, atau teks penting yang terlihat di gambar.\n"
@@ -920,9 +960,7 @@ def extract_operational_clues_from_image(img_b64, user_query, user_nama, active_
             pass
     return "", raw_vis, None
 
-def is_image_generation_intent(query_str, has_attached_image=False, force_mode=False):
-    if force_mode:
-        return True
+def is_image_generation_intent(query_str, has_attached_image=False):
     if has_attached_image:
         return False
     q = str(query_str).lower().strip()
@@ -935,9 +973,8 @@ def is_image_generation_intent(query_str, has_attached_image=False, force_mode=F
 
 def craft_image_prompt_smart(user_request, active_keys):
     en_prompt = user_request
-    id_caption = f"Berikut hasil gambar AI untuk: **{user_request}**"
     sys_msg = (
-        "Translate and enhance the user's Indonesian image request into a vivid, detailed English visual prompt for the FLUX image generator (max 50 words). "
+        "Translate and enhance the user's Indonesian image request into a vivid, detailed English visual prompt for an image generator (max 50 words). "
         "Output ONLY the English visual prompt without quotes or explanations."
     )
 
@@ -960,7 +997,7 @@ def craft_image_prompt_smart(user_request, active_keys):
                         parts = cands[0].get("content", {}).get("parts", [])
                         ans = clean_llm_output(" ".join(p.get("text", "") for p in parts)).strip('"').strip("'")
                         if ans and len(ans) > 5:
-                            return ans, id_caption
+                            return ans
             except Exception:
                 continue
 
@@ -981,16 +1018,16 @@ def craft_image_prompt_smart(user_request, active_keys):
                     )
                     ans = clean_llm_output(comp.choices[0].message.content).strip('"').strip("'")
                     if ans and len(ans) > 5:
-                        return ans, id_caption
+                        return ans
                 except Exception:
                     continue
         except Exception:
             continue
-    return en_prompt, id_caption
+    return en_prompt
 
 def generate_free_ai_image(en_prompt):
     seed = random.randint(1000, 999999)
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DCMarundaAI/5.7"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DCMarundaAI/5.8"}
 
     if HF_TOKEN:
         try:
@@ -1011,7 +1048,7 @@ def generate_free_ai_image(en_prompt):
         f"https://image.pollinations.ai/prompt/{encoded_p}?width=768&height=768&seed={seed}&nologo=true&model=turbo",
         f"https://image.pollinations.ai/prompt/{encoded_p}?width=768&height=768&seed={seed}&nologo=true",
     ]
-    last_error = "Server generator gambar publik sedang padat."
+    last_error = " Antrean padat."
     for url in candidate_urls:
         try:
             resp = requests.get(url, headers=headers, timeout=42)
@@ -1026,7 +1063,7 @@ def generate_free_ai_image(en_prompt):
     return None, last_error
 
 # =========================================================================
-# ENGINE PEMBACA GOOGLE SHEET PINTAR (AUTO-KOREKSI HURUF BESAR/KECIL TAB)
+# ENGINE PEMBACA GOOGLE SHEET PINTAR
 # =========================================================================
 def _download_csv_tab(sheet_id, tab_name=None):
     if tab_name:
@@ -1233,7 +1270,7 @@ def get_box_col_name(df):
     return next((c for c in df.columns if "total box" in c.lower()), "Qty" if "Qty" in df.columns else None)
 
 # =========================================================================
-# ENGINE VISUALISASI GRAFIK 3D EXECUTIVE LIGHT (PPT & MEETING READY)
+# ENGINE VISUALISASI GRAFIK 3D EXECUTIVE LIGHT
 # =========================================================================
 def adjust_hex_color(hex_str, factor):
     h = str(hex_str).lstrip("#")
@@ -2059,7 +2096,6 @@ def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query
     q_low = query.lower()
     sections = []
 
-    # Keamanan Insentif tetap divalidasi ketat murni dari teks/ucapan pengguna & NIK login
     df_ins = load_sheet_df(sheet_id, "INSENTIF")
     user_has_keyword_in_query = False
     if not df_ins.empty:
@@ -2147,11 +2183,10 @@ def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
         pass
 
 # =========================================================================
-# 6. SIDEBAR ACCESS CONTROL & DAFTAR TABEL TERHUBUNG
+# 6. SIDEBAR SIMPEL (IDENTITAS MURNI DC MARUNDA AI + PERCAKAPAN BARU)
 # =========================================================================
-st.sidebar.header("🔐 Access Control")
-user_nik = st.sidebar.text_input("Masukkan NIK Anda Sendiri:", value="", placeholder="Contoh: 5104001")
-st.sidebar.caption("⚠️ *Wajib menggunakan NIK pribadi Anda. Dilarang menggunakan NIK orang lain.*")
+st.sidebar.header("🔐 DC Marunda AI")
+user_nik = st.sidebar.text_input("NIK Karyawan:", value="", placeholder="Masukkan NIK pribadi...")
 
 is_valid_user = False
 user_nama = None
@@ -2161,63 +2196,54 @@ if user_nik:
     if is_valid_user:
         is_spv_role = str(user_nik).strip().startswith("9")
         role_txt = "Supervisor / Leader" if is_spv_role else "Staff Operasional"
-        st.sidebar.success(f"👤 **{user_nama}**\nNIK: `{user_nik}`\nAkses: **{role_txt}**")
-        if GEMINI_API_KEY:
-            st.sidebar.caption("✨ **Google Gemini AI + Voice:** Aktif")
-        if st.sidebar.button("🔄 Sinkronisasi Ulang Data Sheet", use_container_width=True):
+        st.sidebar.success(f"👤 **{user_nama}**\n`{user_nik}` • {role_txt}")
+
+        if st.sidebar.button("➕ Percakapan Baru", use_container_width=True):
+            st.session_state["messages_ops"] = []
+            st.session_state["messages_umum"] = []
+            st.rerun()
+
+        if st.sidebar.button("🔄 Sinkronisasi Data", use_container_width=True):
             st.cache_data.clear()
             for k in list(st.session_state.keys()):
                 if k.startswith("_backup_df_"):
                     del st.session_state[k]
             st.rerun()
-        with st.sidebar.expander("📚 Tabel Operasional Terhubung"):
-            connected_tabs, tab_descs, _ = get_operational_registry(SHEET_ID)
+
+        tts_enabled = st.sidebar.toggle("🔊 Suara Balasan AI", value=st.session_state.get("opt_tts_reply", False), key="opt_tts_reply")
+
+        with st.sidebar.expander("📚 Tabel Terhubung"):
+            connected_tabs, _, _ = get_operational_registry(SHEET_ID)
             for tb in connected_tabs:
                 df_check = load_sheet_df(SHEET_ID, tb)
                 icon_st = "✅" if not df_check.empty else "⚠️"
-                st.caption(f"{icon_st} **{tb}** ({len(df_check)} baris)")
-            st.caption("✅ **Warehouse Damage** (Analitik 3D)")
-            st.caption("🔒 **INSENTIF** (Terkunci Kata Kunci)")
-            st.caption("💡 *Tambah sheet baru cukup isi di tab `DAFTAR_TABEL` (Kolom A: Nama Tab, Kolom B: Keterangan).*")
+                st.caption(f"{icon_st} **{tb}** ({len(df_check)})")
+            st.caption("✅ **Warehouse Damage**")
+            st.caption("🔒 **INSENTIF**")
     else:
-        st.sidebar.error("❌ NIK Tidak Terdaftar di Data Karyawan!")
+        tts_enabled = False
+        st.sidebar.error("❌ NIK tidak terdaftar.")
 else:
-    st.sidebar.info("Masukkan NIK resmi Anda di tab **IDENTITAS** untuk membuka akses.")
+    tts_enabled = False
+    st.sidebar.caption("Masukkan NIK resmi Anda untuk memulai.")
 
 # =========================================================================
-# 7. STICKY TOP BAR EXECUTIVE WHITE (FREEZE SAAT SCROLL)
+# 7. STICKY TOP BAR RINGKAS (1 BARIS KAPSUL NYAMAN DI HP & PC)
 # =========================================================================
 logo_b64 = get_logo_base64("logo.png")
 logo_img_tag = f'<img src="data:image/png;base64,{logo_b64}" alt="Logo">' if logo_b64 else "🏢"
-
-if is_valid_user:
-    badge_role = "👔 Supervisor / Leader" if str(user_nik).strip().startswith("9") else "👷 Staff Operasional"
-    badge_html = f'<div class="dc-role-badge">🟢 {html.escape(str(user_nama))} • {badge_role}</div>'
-else:
-    badge_html = '<div class="dc-role-badge">🔒 Menunggu Login NIK</div>'
 
 sticky_top = st.container()
 with sticky_top:
     st.markdown('<div id="dc-sticky-start"></div>', unsafe_allow_html=True)
     st.markdown(
-        f"""
-        <div class="dc-top-row">
-            <div class="dc-top-brand">
-                {logo_img_tag}
-                <div>
-                    <div class="dc-top-brand-title">DC Marunda AI</div>
-                    <div class="dc-top-sub">Smart Warehouse Operations & Loss Analytics</div>
-                </div>
-            </div>
-            {badge_html}
-        </div>
-        """,
+        f'<div class="dc-brand-bar">{logo_img_tag}<span class="dc-brand-name">DC Marunda AI</span></div>',
         unsafe_allow_html=True
     )
     if is_valid_user:
         mode_pilihan = st.radio(
-            "Pilih Menu Layanan:",
-            ["📦 Tanya Operasional", "💬 Obrolan di Luar Operasional", "⚠️ Laporan Warehouse Damage"],
+            "Menu:",
+            ["📦 Operasional", "💬 Umum", "⚠️ Damage"],
             horizontal=True,
             label_visibility="collapsed"
         )
@@ -2226,26 +2252,15 @@ with sticky_top:
     st.markdown('<div id="dc-sticky-end"></div>', unsafe_allow_html=True)
 
 # =========================================================================
-# 8. KONTEN UTAMA SESUAI MENU YANG DIPILIH
+# 8. KONTEN UTAMA
 # =========================================================================
 if is_valid_user:
     # =====================================================================
-    # MODE 3: LAPORAN WAREHOUSE DAMAGE (KARTU HP + 3D EXECUTIVE LIGHT)
+    # MODE 3: WAREHOUSE DAMAGE (AUTO RENTANG BULAN TERAKHIR)
     # =====================================================================
-    if mode_pilihan == "⚠️ Laporan Warehouse Damage":
-        col_title, col_ref = st.columns([4, 1])
-        with col_title:
-            st.subheader("⚠️ Warehouse Damage & Loss Control")
-        with col_ref:
-            if st.button("🔄 Refresh"):
-                st.cache_data.clear()
-                for k in list(st.session_state.keys()):
-                    if k.startswith("dmg_") or k.startswith("ver_dmg_") or k.startswith("pg_dmg_"):
-                        del st.session_state[k]
-                st.rerun()
-
+    if mode_pilihan == "⚠️ Damage":
         df_damage = load_sheet_df(SHEET_ID, "Warehouse Damage")
-        
+
         if df_damage.empty:
             st.warning("Tab 'Warehouse Damage' masih kosong.")
         else:
@@ -2266,8 +2281,7 @@ if is_valid_user:
                 avail_years = sorted([y for y in df_all["Year_Str"].unique().tolist() if y != ""], reverse=True)
                 year_options = avail_years + ["Semua Tahun"] if avail_years else ["Semua Tahun"]
 
-                st.markdown("##### 📅 Filter Tahun & Rentang Tanggal Analisa")
-                c_yr, c_tgl1, c_tgl2 = st.columns([1, 1.2, 1.2])
+                c_yr, c_tgl1, c_tgl2, c_ref = st.columns([0.95, 1.2, 1.2, 0.55])
                 with c_yr:
                     pilih_tahun = st.selectbox("🗓️ Tahun:", year_options, index=0, key="analisa_pilih_tahun")
 
@@ -2277,22 +2291,42 @@ if is_valid_user:
                     df_yr_scope = df_all.copy()
 
                 valid_dates = df_yr_scope["Parsed_Date"].dropna()
-                min_dt = valid_dates.min() if not valid_dates.empty else wib_now
-                max_dt = valid_dates.max() if not valid_dates.empty else wib_now
+                if not valid_dates.empty:
+                    max_dt = valid_dates.max()
+                    # Otomatis arahkan ke awal bulan dari BULAN TERAKHIR yang ada datanya
+                    default_start_dt = max_dt.replace(day=1)
+                    default_end_dt = max_dt
+                else:
+                    default_start_dt = wib_now.replace(day=1)
+                    default_end_dt = wib_now
 
                 with c_tgl1:
-                    tgl_awal = st.date_input("Dari Tanggal:", value=min_dt, format="DD/MM/YYYY", key=f"analisa_tgl_awal_{pilih_tahun}")
+                    tgl_awal = st.date_input(
+                        "Dari Tanggal:",
+                        value=default_start_dt,
+                        format="DD/MM/YYYY",
+                        key=f"tgl_awal_lastm_{pilih_tahun}_{default_start_dt}"
+                    )
                 with c_tgl2:
-                    tgl_akhir = st.date_input("Sampai Tanggal:", value=max_dt, format="DD/MM/YYYY", key=f"analisa_tgl_akhir_{pilih_tahun}")
+                    tgl_akhir = st.date_input(
+                        "Sampai Tanggal:",
+                        value=default_end_dt,
+                        format="DD/MM/YYYY",
+                        key=f"tgl_akhir_lastm_{pilih_tahun}_{default_end_dt}"
+                    )
+                with c_ref:
+                    st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                    if st.button("🔄", help="Muat ulang data sheet", use_container_width=True, key="ref_grafik_btn"):
+                        st.cache_data.clear()
+                        st.rerun()
 
                 df_chart = df_yr_scope.copy()
                 if tgl_awal and tgl_akhir and not valid_dates.empty:
                     cond_dt = (df_chart["Parsed_Date"] >= tgl_awal) & (df_chart["Parsed_Date"] <= tgl_akhir)
-                    cond_no_dt = df_chart["Parsed_Date"].isna() & (pilih_tahun != "Semua Tahun")
-                    df_chart = df_chart[cond_dt | cond_no_dt]
+                    df_chart = df_chart[cond_dt]
 
                 if df_chart.empty:
-                    st.info("Tidak ada data damage pada filter Tahun & Rentang Tanggal yang dipilih.")
+                    st.info("Tidak ada data damage pada rentang tanggal tersebut.")
                     return
 
                 box_col = get_box_col_name(df_chart)
@@ -2310,16 +2344,6 @@ if is_valid_user:
                 m2.metric("Total Nilai Damage", format_rupiah(tot_hrg_all))
                 m3.metric("Status Reason", f"{len(df_chart) - belum_isi_cnt}/{len(df_chart)} Selesai")
 
-                df_export = df_chart.drop(columns=["Parsed_Date", "Year_Str", "Box_Num", "Harga_Num"], errors="ignore")
-                csv_bytes = df_export.to_csv(index=False).encode("utf-8-sig")
-                st.download_button(
-                    label="📥 Download Laporan Terfilter (.CSV / Excel)",
-                    data=csv_bytes,
-                    file_name=f"Laporan_Warehouse_Damage_{pilih_tahun}_{tgl_awal}_{tgl_akhir}.csv",
-                    mime="text/csv",
-                    use_container_width=True
-                )
-
                 if "Brand" in df_chart.columns:
                     df_b_clean = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")]
                     if not df_b_clean.empty:
@@ -2328,74 +2352,29 @@ if is_valid_user:
                         top_banyak = grp_b.sort_values(by="Total_Box", ascending=False).iloc[0]
 
                         h1, h2 = st.columns(2)
-                        h1.info(f"💸 **Brand Paling Mahal:**\n**{top_mahal['Brand']}** ({format_rupiah(top_mahal['Total_Harga'])})")
-                        h2.warning(f"📦 **Brand Paling Banyak:**\n**{top_banyak['Brand']}** ({format_box(top_banyak['Total_Box'])} Box)")
+                        h1.info(f"💸 **Termahal:** **{top_mahal['Brand']}** ({format_rupiah(top_mahal['Total_Harga'])})")
+                        h2.warning(f"📦 **Terbanyak:** **{top_banyak['Brand']}** ({format_box(top_banyak['Total_Box'])} Box)")
+
+                df_export = df_chart.drop(columns=["Parsed_Date", "Year_Str", "Box_Num", "Harga_Num"], errors="ignore")
+                csv_bytes = df_export.to_csv(index=False).encode("utf-8-sig")
+                st.download_button(
+                    label="📥 Download Laporan Periode Ini (.CSV / Excel)",
+                    data=csv_bytes,
+                    file_name=f"Laporan_Warehouse_Damage_{tgl_awal}_{tgl_akhir}.csv",
+                    mime="text/csv",
+                    use_container_width=True
+                )
 
                 st.markdown("---")
 
-                if "MID" in df_chart.columns and tot_hrg_all > 0:
-                    st.markdown("**🔥 Top 5 Barang (SKU) Penyumbang Nilai Damage Terbesar**")
-                    grp_cols = ["MID", "Desc"] if "Desc" in df_chart.columns else ["MID"]
-                    top_sku = df_chart.groupby(grp_cols, as_index=False).agg(
-                        Box=("Box_Num", "sum"),
-                        Nilai=("Harga_Num", "sum")
-                    ).sort_values(by="Nilai", ascending=False).head(5)
-                    top_sku["Kontribusi (%)"] = top_sku["Nilai"].apply(lambda x: f"{(x / tot_hrg_all * 100):.1f}%")
-                    top_sku["Total Box"] = top_sku["Box"].apply(lambda x: f"{format_box(x)} Box")
-                    top_sku["Nilai Rupiah"] = top_sku["Nilai"].apply(format_rupiah)
-                    show_sku_cols = grp_cols + ["Total Box", "Nilai Rupiah", "Kontribusi (%)"]
-                    st.dataframe(top_sku[show_sku_cols], hide_index=True, use_container_width=True)
-
-                if "Bulan" in df_chart.columns:
-                    st.markdown(f"**🏆 Rekap Total Value Bulanan & Brand Tertinggi ({pilih_tahun})**")
-                    monthly_top = []
-                    grouped_months = sorted(df_chart.groupby("Bulan", dropna=False), key=lambda x: month_sort_key(x[0]))
-                    for bln, grp in grouped_months:
-                        tot_bln_box = grp["Box_Num"].sum()
-                        tot_bln_hrg = grp["Harga_Num"].sum()
-                        t_hrg_str, t_box_str = "-", "-"
-                        if "Brand" in grp.columns:
-                            grp_b = grp[grp["Brand"].notna() & (grp["Brand"].astype(str).str.strip() != "")].groupby("Brand", as_index=False).agg(Box=("Box_Num", "sum"), Harga=("Harga_Num", "sum"))
-                            if not grp_b.empty:
-                                t_hrg = grp_b.sort_values(by="Harga", ascending=False).iloc[0]
-                                t_box = grp_b.sort_values(by="Box", ascending=False).iloc[0]
-                                t_hrg_str = f"{t_hrg['Brand']} ({format_rupiah(t_hrg['Harga'])})"
-                                t_box_str = f"{t_box['Brand']} ({format_box(t_box['Box'])} Box)"
-                        monthly_top.append({
-                            "Bulan": str(bln),
-                            "Total Value Bulan (Rp)": format_rupiah(tot_bln_hrg),
-                            "Total Box Bulan": f"{format_box(tot_bln_box)} Box",
-                            "Brand Termahal (Rp)": t_hrg_str,
-                            "Brand Terbanyak (Box)": t_box_str
-                        })
-
-                    if monthly_top:
-                        overall_m_str, overall_b_str = "-", "-"
-                        if "Brand" in df_chart.columns:
-                            all_b = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")].groupby("Brand", as_index=False).agg(Box=("Box_Num", "sum"), Harga=("Harga_Num", "sum"))
-                            if not all_b.empty:
-                                om = all_b.sort_values(by="Harga", ascending=False).iloc[0]
-                                ob = all_b.sort_values(by="Box", ascending=False).iloc[0]
-                                overall_m_str = f"{om['Brand']} ({format_rupiah(om['Harga'])})"
-                                overall_b_str = f"{ob['Brand']} ({format_box(ob['Box'])} Box)"
-                        monthly_top.append({
-                            "Bulan": f"📌 TOTAL ({pilih_tahun})",
-                            "Total Value Bulan (Rp)": format_rupiah(tot_hrg_all),
-                            "Total Box Bulan": f"{format_box(tot_box_all)} Box",
-                            "Brand Termahal (Rp)": overall_m_str,
-                            "Brand Terbanyak (Box)": overall_b_str
-                        })
-                        st.dataframe(pd.DataFrame(monthly_top), hide_index=True, use_container_width=True)
-
-                st.markdown("---")
-
-                st.markdown("**1. Grafik 3D Damage per Reason (Total Box — Hanya yang Sudah Terisi)**")
+                # 1. GRAFIK 3D DAMAGE PER REASON (TANPA "BELUM DIISI")
+                st.markdown("**1. Grafik 3D Damage per Reason (Total Box)**")
                 if "Reason" in df_chart.columns:
                     df_chart["Reason_Clean"] = df_chart["Reason"].fillna("").astype(str).str.strip()
                     df_reason_valid = df_chart[~df_chart["Reason_Clean"].str.lower().isin(UNFILLED_TOKENS)].copy()
 
                     if df_reason_valid.empty:
-                        st.info("Belum ada item yang diisi Reason pada periode ini (data 'Belum Diisi' disembunyikan sesuai pengaturan).")
+                        st.info("Belum ada Reason terisi pada rentang tanggal ini.")
                     else:
                         REASON_COLORS = {
                             "inbound": "#dc2626",
@@ -2425,10 +2404,9 @@ if is_valid_user:
                                 "tooltip": f"<b>{html.escape(r_name)}</b><br>📦 Total: {format_box(r_box)} Box ({r_pct:.1f}%)<br>💰 Nilai: {format_rupiah(r_hrg)}"
                             })
                         render_3d_bar_chart(reason_3d_items, unit_label="Box", chart_id="reason3d")
-                        if belum_isi_cnt > 0:
-                            st.caption(f"ℹ️ *{belum_isi_cnt:,} baris yang belum diisi Reason disembunyikan otomatis agar perbandingan 5 sumber kerusakan terlihat proporsional.*".replace(",", "."))
 
-                st.markdown("**2. Grafik 3D Pie Damage per Brand (Top 10 Termahal & Others)**")
+                # 2. GRAFIK 3D PIE DAMAGE PER BRAND (TOP 10 TERMAHAL + OTHERS)
+                st.markdown("**2. Grafik 3D Pie Damage per Brand (Top 10 & Others)**")
                 if "Brand" in df_chart.columns:
                     df_brand = df_chart[df_chart["Brand"].notna() & (df_chart["Brand"].astype(str).str.strip() != "")]
                     grp_brand = df_brand.groupby("Brand", as_index=False).agg(
@@ -2438,7 +2416,7 @@ if is_valid_user:
                     grp_brand = grp_brand[grp_brand["Harga"] > 0].sort_values(by="Harga", ascending=False).reset_index(drop=True)
 
                     if grp_brand.empty:
-                        st.info("Tidak ada data nilai Brand untuk ditampilkan.")
+                        st.info("Tidak ada data Brand pada periode ini.")
                     else:
                         PIE_PALETTE = [
                             "#dc2626", "#2563eb", "#f59e0b", "#10b981", "#7c3aed",
@@ -2477,6 +2455,7 @@ if is_valid_user:
 
                         render_3d_pie_chart(pie_slices)
 
+                # 3. GRAFIK 3D DAMAGE PER ZONA
                 c_ztitle, c_zsort = st.columns([3, 1.3])
                 with c_ztitle:
                     st.markdown("**3. Grafik 3D Damage per Zona (Total Box)**")
@@ -2496,7 +2475,7 @@ if is_valid_user:
                         grp_zona = grp_zona.sort_values(by="Zona", ascending=True)
 
                     if grp_zona.empty:
-                        st.info("Tidak ada data Zona untuk ditampilkan.")
+                        st.info("Tidak ada data Zona pada periode ini.")
                     else:
                         tot_z_box = grp_zona["Box"].sum()
                         is_compact_z = len(grp_zona) > 10
@@ -2515,41 +2494,114 @@ if is_valid_user:
                             })
                         render_3d_bar_chart(zona_3d_items, unit_label="Box", chart_id="zona3d")
 
+                st.markdown("---")
+
+                # Top 5 SKU pada Rentang Tanggal Terpilih
+                if "MID" in df_chart.columns and tot_hrg_all > 0:
+                    st.markdown("**🔥 Top 5 Barang (SKU) Nilai Damage Terbesar (Periode Terpilih)**")
+                    grp_cols = ["MID", "Desc"] if "Desc" in df_chart.columns else ["MID"]
+                    top_sku = df_chart.groupby(grp_cols, as_index=False).agg(
+                        Box=("Box_Num", "sum"),
+                        Nilai=("Harga_Num", "sum")
+                    ).sort_values(by="Nilai", ascending=False).head(5)
+                    top_sku["Kontribusi (%)"] = top_sku["Nilai"].apply(lambda x: f"{(x / tot_hrg_all * 100):.1f}%")
+                    top_sku["Total Box"] = top_sku["Box"].apply(lambda x: f"{format_box(x)} Box")
+                    top_sku["Nilai Rupiah"] = top_sku["Nilai"].apply(format_rupiah)
+                    show_sku_cols = grp_cols + ["Total Box", "Nilai Rupiah", "Kontribusi (%)"]
+                    st.dataframe(top_sku[show_sku_cols], hide_index=True, use_container_width=True)
+
+                # Tabel Rekap Tahunan per Bulan (Seluruh Bulan di Tahun Terpilih)
+                if "Bulan" in df_yr_scope.columns and not df_yr_scope.empty:
+                    st.markdown(f"**🏆 Rekap Total Value Bulanan & Brand Tertinggi ({pilih_tahun})**")
+                    df_yr_calc = df_yr_scope.copy()
+                    yr_box_col = get_box_col_name(df_yr_calc)
+                    df_yr_calc["Box_Num"] = clean_decimal_series(df_yr_calc[yr_box_col]) if yr_box_col else 0.0
+                    df_yr_calc["Harga_Num"] = clean_rupiah_series(df_yr_calc["Harga"]) if "Harga" in df_yr_calc.columns else 0
+
+                    monthly_top = []
+                    grouped_months = sorted(df_yr_calc.groupby("Bulan", dropna=False), key=lambda x: month_sort_key(x[0]))
+                    for bln, grp in grouped_months:
+                        tot_bln_box = grp["Box_Num"].sum()
+                        tot_bln_hrg = grp["Harga_Num"].sum()
+                        t_hrg_str, t_box_str = "-", "-"
+                        if "Brand" in grp.columns:
+                            grp_b = grp[grp["Brand"].notna() & (grp["Brand"].astype(str).str.strip() != "")].groupby("Brand", as_index=False).agg(Box=("Box_Num", "sum"), Harga=("Harga_Num", "sum"))
+                            if not grp_b.empty:
+                                t_hrg = grp_b.sort_values(by="Harga", ascending=False).iloc[0]
+                                t_box = grp_b.sort_values(by="Box", ascending=False).iloc[0]
+                                t_hrg_str = f"{t_hrg['Brand']} ({format_rupiah(t_hrg['Harga'])})"
+                                t_box_str = f"{t_box['Brand']} ({format_box(t_box['Box'])} Box)"
+                        monthly_top.append({
+                            "Bulan": str(bln),
+                            "Total Value Bulan (Rp)": format_rupiah(tot_bln_hrg),
+                            "Total Box Bulan": f"{format_box(tot_bln_box)} Box",
+                            "Brand Termahal (Rp)": t_hrg_str,
+                            "Brand Terbanyak (Box)": t_box_str
+                        })
+
+                    if monthly_top:
+                        yr_tot_hrg = df_yr_calc["Harga_Num"].sum()
+                        yr_tot_box = df_yr_calc["Box_Num"].sum()
+                        overall_m_str, overall_b_str = "-", "-"
+                        if "Brand" in df_yr_calc.columns:
+                            all_b = df_yr_calc[df_yr_calc["Brand"].notna() & (df_yr_calc["Brand"].astype(str).str.strip() != "")].groupby("Brand", as_index=False).agg(Box=("Box_Num", "sum"), Harga=("Harga_Num", "sum"))
+                            if not all_b.empty:
+                                om = all_b.sort_values(by="Harga", ascending=False).iloc[0]
+                                ob = all_b.sort_values(by="Box", ascending=False).iloc[0]
+                                overall_m_str = f"{om['Brand']} ({format_rupiah(om['Harga'])})"
+                                overall_b_str = f"{ob['Brand']} ({format_box(ob['Box'])} Box)"
+                        monthly_top.append({
+                            "Bulan": f"📌 TOTAL ({pilih_tahun})",
+                            "Total Value Bulan (Rp)": format_rupiah(yr_tot_hrg),
+                            "Total Box Bulan": f"{format_box(yr_tot_box)} Box",
+                            "Brand Termahal (Rp)": overall_m_str,
+                            "Brand Terbanyak (Box)": overall_b_str
+                        })
+                        st.dataframe(pd.DataFrame(monthly_top), hide_index=True, use_container_width=True)
+
             if is_pengawas_9:
-                tab_input, tab_grafik = st.tabs(["📱 Input Cepat (HP)", "📊 Grafik & Analisa Eksekutif"])
-                
+                tab_input, tab_grafik = st.tabs(["📱 Input Reason", "📊 Grafik Analisa"])
+
                 with tab_input:
                     df_damage["Baris_Sheet"] = df_damage.index + 2
-                    
-                    col_f1, col_f2 = st.columns(2)
+
+                    col_f1, col_f2, col_f3 = st.columns([1.2, 1.2, 0.5])
                     with col_f1:
                         pilih_tgl_cal = st.date_input("📅 Tanggal:", value=wib_now, format="DD/MM/YYYY", key="input_tgl")
                     with col_f2:
                         zona_list = df_damage["Zona"].dropna().astype(str).str.strip().unique().tolist() if "Zona" in df_damage.columns else []
                         list_zona = sorted([z for z in zona_list if z != ""])
                         pilih_zona = st.selectbox("📍 Zona:", list_zona) if list_zona else None
-                    
+                    with col_f3:
+                        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                        if st.button("🔄", help="Muat ulang", use_container_width=True, key="ref_in_btn"):
+                            st.cache_data.clear()
+                            for k in list(st.session_state.keys()):
+                                if k.startswith("dmg_") or k.startswith("ver_dmg_") or k.startswith("pg_dmg_"):
+                                    del st.session_state[k]
+                            st.rerun()
+
                     df_filtered = df_damage.copy()
                     if pilih_tgl_cal and "Tanggal" in df_filtered.columns:
                         parsed_dates = parse_sheet_dates(df_filtered)
                         df_filtered = df_filtered[parsed_dates == pilih_tgl_cal]
-                        
+
                     if pilih_zona and "Zona" in df_filtered.columns:
                         df_filtered = df_filtered[df_filtered["Zona"].astype(str).str.strip() == pilih_zona]
-                    
+
                     if df_filtered.empty:
-                        st.info(f"Tidak ada data damage pada tanggal **{pilih_tgl_cal.strftime('%d/%m/%Y')}** untuk zona tersebut.")
+                        st.info(f"Tidak ada data pada **{pilih_tgl_cal.strftime('%d/%m/%Y')}** di zona tersebut.")
                     else:
                         if "Desc" in df_filtered.columns:
                             df_filtered = df_filtered.sort_values(by="Desc", ascending=True)
-                        
+
                         all_zone_rows = [int(x) for x in df_filtered["Baris_Sheet"].tolist()]
                         box_c = get_box_col_name(df_filtered)
-                        
+
                         filter_key = f"dmg_{pilih_tgl_cal}_{pilih_zona}"
                         ver_key = f"ver_{filter_key}"
                         page_key = f"pg_{filter_key}"
-                        
+
                         REASON_MAP = {
                             "INB": "Inbound",
                             "HAN": "Handling",
@@ -2573,46 +2625,45 @@ if is_valid_user:
                             "OUT": "🟡 Outbound",
                             "HAM": "🟢 Hama",
                             "SKR": "⚪ SKR",
-                            "": "⏳ Belum Diisi"
+                            "": "⏳ Belum"
                         }
-                        
+
                         if filter_key not in st.session_state:
                             init_reasons = {}
                             for _, r in df_filtered.iterrows():
                                 r_sheet = str(r.get("Reason", "")).strip().lower()
                                 init_reasons[int(r["Baris_Sheet"])] = REVERSE_MAP.get(r_sheet, "")
                             st.session_state[filter_key] = init_reasons
-                        
+
                         if ver_key not in st.session_state:
                             st.session_state[ver_key] = 0
                         if page_key not in st.session_state:
                             st.session_state[page_key] = 1
-                        
+
                         current_reasons = st.session_state[filter_key]
                         terisi_count = sum(1 for b in all_zone_rows if current_reasons.get(b, "") != "")
                         prog_ratio = terisi_count / len(all_zone_rows) if all_zone_rows else 0.0
-                        
-                        st.progress(prog_ratio, text=f"Progress Input Zona: {terisi_count} / {len(all_zone_rows)} Item ({int(prog_ratio * 100)}%)")
-                        st.caption("🔴 **INB**: Inbound • 🔵 **HAN**: Handling • 🟡 **OUT**: Outbound • 🟢 **HAM**: Hama • ⚪ **SKR**: SKR")
-                        
+
+                        st.progress(prog_ratio, text=f"{terisi_count} / {len(all_zone_rows)} Terisi ({int(prog_ratio * 100)}%)")
+
                         sw1, sw2 = st.columns(2)
                         with sw1:
-                            only_unfilled = st.toggle("🔍 Hanya Belum Diisi (Sheet)", value=False, key=f"uf_{filter_key}")
+                            only_unfilled = st.toggle("🔍 Belum Diisi", value=False, key=f"uf_{filter_key}")
                         with sw2:
-                            use_table_mode = st.toggle("📋 Mode Tabel (PC)", value=False, key=f"tm_{filter_key}")
-                        
+                            use_table_mode = st.toggle("📋 Tabel PC", value=False, key=f"tm_{filter_key}")
+
                         if only_unfilled:
                             df_view = df_filtered[df_filtered["Reason"].fillna("").astype(str).str.strip() == ""].copy()
                         else:
                             df_view = df_filtered.copy()
-                        
+
                         if df_view.empty:
-                            st.success("🎉 Semua item pada Tanggal & Zona ini sudah terisi di Google Sheet! Matikan saklar 'Hanya Belum Diisi' jika ingin mengubah data.")
+                            st.success("🎉 Semua item sudah terisi.")
                         else:
                             ITEMS_PER_PAGE = 10
                             total_items_view = len(df_view)
                             total_pages = max(1, (total_items_view + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
-                            
+
                             if total_pages > 1:
                                 page_labels = [
                                     f"Hal {p} ({(p-1)*ITEMS_PER_PAGE + 1}-{min(p*ITEMS_PER_PAGE, total_items_view)})"
@@ -2621,49 +2672,53 @@ if is_valid_user:
                                 cur_pg_idx = min(max(0, st.session_state[page_key] - 1), total_pages - 1)
                                 if hasattr(st, "pills"):
                                     picked_pg = st.pills(
-                                        "📄 Pilih Kelompok (Per 10 Item):",
+                                        "Halaman:",
                                         options=page_labels,
                                         default=page_labels[cur_pg_idx],
-                                        key=f"pg_pill_{filter_key}_{total_pages}"
+                                        key=f"pg_pill_{filter_key}_{total_pages}",
+                                        label_visibility="collapsed"
                                     )
                                     if picked_pg in page_labels:
                                         st.session_state[page_key] = page_labels.index(picked_pg) + 1
                                 else:
                                     picked_pg = st.radio(
-                                        "📄 Pilih Kelompok (Per 10 Item):",
+                                        "Halaman:",
                                         options=page_labels,
                                         index=cur_pg_idx,
                                         horizontal=True,
-                                        key=f"pg_rad_{filter_key}_{total_pages}"
+                                        key=f"pg_rad_{filter_key}_{total_pages}",
+                                        label_visibility="collapsed"
                                     )
                                     st.session_state[page_key] = page_labels.index(picked_pg) + 1
                             else:
                                 st.session_state[page_key] = 1
-                            
+
                             active_page = min(max(1, st.session_state[page_key]), total_pages)
                             start_idx = (active_page - 1) * ITEMS_PER_PAGE
                             end_idx = min(start_idx + ITEMS_PER_PAGE, total_items_view)
                             df_page = df_view.iloc[start_idx:end_idx].copy()
                             page_row_mapping = [int(x) for x in df_page["Baris_Sheet"].tolist()]
-                            
-                            with st.expander(f"⚡ Isi Cepat Sekaligus (Item {start_idx + 1}–{end_idx} di Halaman Ini)"):
+
+                            with st.expander(f"⚡ Isi Cepat ({start_idx + 1}–{end_idx})"):
                                 quick_target = st.radio(
-                                    "Target Pengisian Cepat:",
-                                    ["Halaman Ini Saja (Maks 10 Item)", "Semua Item di Zona Ini"],
+                                    "Target:",
+                                    ["Halaman Ini", "Semua di Zona Ini"],
                                     horizontal=True,
-                                    key=f"qt_{filter_key}"
+                                    key=f"qt_{filter_key}",
+                                    label_visibility="collapsed"
                                 )
                                 target_rows = page_row_mapping if "Halaman Ini" in quick_target else [int(x) for x in df_view["Baris_Sheet"].tolist()]
-                                
+
                                 q_choice = st.radio(
-                                    "Pilih Warna Sumber BS:",
+                                    "Sumber:",
                                     PILL_OPTIONS,
                                     horizontal=True,
-                                    key=f"qc_{filter_key}"
+                                    key=f"qc_{filter_key}",
+                                    label_visibility="collapsed"
                                 )
                                 c_q1, c_q2, c_q3 = st.columns(3)
                                 with c_q1:
-                                    if st.button("✅ Isi yang Kosong", use_container_width=True):
+                                    if st.button("✅ Isi Kosong", use_container_width=True):
                                         code_to_set = LABEL_TO_CODE[q_choice]
                                         for b_num in target_rows:
                                             if st.session_state[filter_key].get(b_num, "") == "":
@@ -2678,7 +2733,7 @@ if is_valid_user:
                                         st.session_state[ver_key] += 1
                                         st.rerun()
                                 with c_q3:
-                                    if st.button("⏬ Tarik ke Bawah", use_container_width=True):
+                                    if st.button("⏬ Tarik Bawah", use_container_width=True):
                                         last_c = ""
                                         for b_num in target_rows:
                                             cur_c = st.session_state[filter_key].get(b_num, "")
@@ -2699,11 +2754,11 @@ if is_valid_user:
                                     mid_txt = str(r.get("MID", "-")).strip()
                                     qty_txt = f"{r.get('Qty', '-')} {r.get('Uom', '')}".strip()
                                     hrg_txt = str(r.get("Harga", "-")).strip()
-                                    
+
                                     with st.container(border=True):
                                         st.markdown(f"**#{offset} • `{mid_txt}`** — {desc_txt}")
-                                        st.caption(f"📦 {qty_txt} (**{box_val} Box**) • 💰 {hrg_txt} • Status: **{CODE_BADGE.get(cur_code, '⏳ Belum Diisi')}**")
-                                        
+                                        st.caption(f"📦 {qty_txt} (**{box_val} Box**) • 💰 {hrg_txt} • **{CODE_BADGE.get(cur_code, '⏳ Belum')}**")
+
                                         w_key = f"card_{filter_key}_{b_num}_{st.session_state[ver_key]}"
                                         if hasattr(st, "pills"):
                                             st.pills(
@@ -2745,7 +2800,7 @@ if is_valid_user:
                                         "🟢HAM": (sel == "HAM"),
                                         "⚪SKR": (sel == "SKR"),
                                     })
-                                
+
                                 edited_df = st.data_editor(
                                     pd.DataFrame(rows_display),
                                     column_config={
@@ -2763,7 +2818,7 @@ if is_valid_user:
                                     use_container_width=True,
                                     key=f"editor_{filter_key}_{active_page}_{st.session_state[ver_key]}"
                                 )
-                                
+
                                 need_refresh_editor = False
                                 col_pairs = [("INB", "🔴INB"), ("HAN", "🔵HAN"), ("OUT", "🟡OUT"), ("HAM", "🟢HAM"), ("SKR", "⚪SKR")]
                                 for idx, row in edited_df.iterrows():
@@ -2782,8 +2837,7 @@ if is_valid_user:
                                     st.session_state[ver_key] += 1
                                     st.rerun()
 
-                        st.markdown("")
-                        if st.button("💾 Simpan Semua Reason Zona Ini ke Google Sheet", type="primary", use_container_width=True):
+                        if st.button("💾 Simpan ke Google Sheet", type="primary", use_container_width=True):
                             if not LOG_WEBHOOK_URL:
                                 st.error("LOG_WEBHOOK_URL belum disetting di Secrets!")
                             else:
@@ -2794,8 +2848,8 @@ if is_valid_user:
                                         "row_num": int(b_num),
                                         "reason": REASON_MAP.get(code, "")
                                     })
-                                
-                                with st.spinner("Menyimpan ke Google Sheet..."):
+
+                                with st.spinner("DC Marunda AI sedang menyimpan data..."):
                                     try:
                                         resp = requests.post(
                                             LOG_WEBHOOK_URL,
@@ -2807,7 +2861,7 @@ if is_valid_user:
                                                 pilih_tgl_cal, pilih_zona, user_nama, user_nik,
                                                 df_filtered, st.session_state[filter_key], box_c, REASON_MAP
                                             )
-                                            st.success("✅ Tersimpan ke Google Sheet! Rekap laporan WhatsApp siap di-copy di bawah:")
+                                            st.success("✅ Tersimpan!")
                                             st.cache_data.clear()
                                         else:
                                             st.error(f"Gagal menyimpan: {resp.text}")
@@ -2819,239 +2873,158 @@ if is_valid_user:
                             df_filtered, st.session_state[filter_key], box_c, REASON_MAP
                         )
                         show_expanded = f"saved_wa_{filter_key}" in st.session_state
-                        with st.expander("📲 Auto-Rekap Laporan WhatsApp (Klik Ikon Copy di Pojok Kanan Kotak)", expanded=show_expanded):
+                        with st.expander("📲 Rekap WhatsApp", expanded=show_expanded):
                             st.code(live_wa_text, language="text")
 
                 with tab_grafik:
                     render_grafik_damage(df_damage)
             else:
-                st.info("ℹ️ Mode Lihat Grafik 3D Eksekutif (Input Reason khusus NIK Pengawas/Leader berawalan angka 9).")
                 render_grafik_damage(df_damage)
 
     # =====================================================================
-    # MODE 1 & 2: CHATBOT V5.7 (CTRL+V FOTO + TOMBOL '+' BAWAH + SUARA MIC)
+    # MODE 1 & 2: CHAT MINIMALIS BERSIH (TANPA ARAHAN PENUH LAYAR)
     # =====================================================================
     else:
-        is_ops_mode = (mode_pilihan == "📦 Tanya Operasional")
+        is_ops_mode = (mode_pilihan == "📦 Operasional")
         state_key = "messages_ops" if is_ops_mode else "messages_umum"
-        upl_ver_key = f"upl_ver_{state_key}"
         mic_ver_key = f"mic_ver_{state_key}"
 
-        if upl_ver_key not in st.session_state:
-            st.session_state[upl_ver_key] = 0
+        if state_key not in st.session_state:
+            st.session_state[state_key] = []
         if mic_ver_key not in st.session_state:
             st.session_state[mic_ver_key] = 0
 
-        if state_key not in st.session_state:
-            if is_ops_mode:
-                welcome_msg = (
-                    "👋 **Mode Tanya Operasional DC Marunda**\n\n"
-                    "- ⌨️ **Ketik / Suara (`🎤`)**: Tanyakan MID, Jadwal, KPI, Pencapaian, T-Code SAP, Analisa Damage, atau **Kata Kunci Insentif**.\n"
-                    "- 📸 **Copas Foto (`Ctrl+V`) / Tombol `➕`**: Tempel foto label kardus, barcode MID, atau tabel operasional langsung di kolom bawah untuk dicarikan datanya di Google Sheet!"
-                )
-            else:
-                welcome_msg = (
-                    "💬 **Mode Asisten AI Umum Multimodal (Google Gemini + Live Search + Suara)**\n\n"
-                    "- 📸 **Copas Foto (`Ctrl+V`) / Tombol `➕`**: Tempel screenshot atau unggah foto langsung di kolom chat bawah.\n"
-                    "- 🎤 **Tanya Suara**: Klik tombol **`🎤 Suara`** tepat di atas kolom ketik untuk bicara langsung.\n"
-                    "- 🎨 **Buat Gambar AI**: Ketik *\"Buatkan gambar ...\"* atau aktifkan saklar di menu **`➕`**."
-                )
-            st.session_state[state_key] = [{"role": "assistant", "content": welcome_msg}]
+        # Tampilan Awal Bersih ala Gemini jika belum ada chat
+        if len(st.session_state[state_key]) == 0:
+            first_name = html.escape(str(user_nama).split()[0]) if user_nama else "Rekan"
+            sub_hero = "Tanyakan data operasional gudang" if is_ops_mode else "Mau mulai dari mana?"
+            st.markdown(
+                f"""
+                <div class="dc-empty-state">
+                    <div class="dc-empty-hello">Halo, {first_name}</div>
+                    <div class="dc-empty-sub">{sub_hero}</div>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+        else:
+            for idx_m, message in enumerate(st.session_state[state_key]):
+                with st.chat_message(message["role"]):
+                    if message.get("image_bytes"):
+                        if message["role"] == "assistant":
+                            st.image(message["image_bytes"], use_container_width=True)
+                        else:
+                            st.image(message["image_bytes"], width=260)
+                    if message.get("content"):
+                        st.markdown(message["content"])
+                    if message.get("is_generated_image") and message.get("image_bytes"):
+                        st.download_button(
+                            label="📥 Unduh Gambar",
+                            data=message["image_bytes"],
+                            file_name=f"DC_Marunda_AI_{idx_m}.jpg",
+                            mime="image/jpeg",
+                            key=f"dl_gen_img_{idx_m}"
+                        )
+                    if message.get("sources"):
+                        with st.expander(f"📎 Referensi ({len(message['sources'])})"):
+                            for src in message["sources"]:
+                                s_url = src.get("url", "")
+                                s_title = src.get("title", "Tautan")
+                                if s_url:
+                                    st.markdown(f"- [{s_title}]({s_url})")
+                                else:
+                                    st.markdown(f"- {s_title}")
 
-        # 1. RENDER SELURUH RIWAYAT CHAT TERLEBIH DAHULU
-        for idx_m, message in enumerate(st.session_state[state_key]):
-            with st.chat_message(message["role"]):
-                if message.get("image_bytes"):
-                    if message["role"] == "assistant":
-                        st.image(message["image_bytes"], caption=message.get("image_caption", ""), use_container_width=True)
-                    else:
-                        st.image(message["image_bytes"], caption=message.get("image_caption", ""), width=280)
-                if message.get("content"):
-                    st.markdown(message["content"])
-                if message.get("is_generated_image") and message.get("image_bytes"):
-                    st.download_button(
-                        label="📥 Download Gambar (.JPG)",
-                        data=message["image_bytes"],
-                        file_name=f"DC_Marunda_AI_Image_{idx_m}.jpg",
-                        mime="image/jpeg",
-                        key=f"dl_gen_img_{idx_m}"
-                    )
-                if message.get("sources"):
-                    with st.expander(f"🌐 Sumber Referensi Internet ({len(message['sources'])} sumber)"):
-                        for src in message["sources"]:
-                            s_url = src.get("url", "")
-                            s_title = src.get("title", "Sumber Web")
-                            s_lbl = src.get("source", "Web")
-                            if s_url:
-                                st.markdown(f"- **[{s_lbl}]** [{s_title}]({s_url})")
-                            else:
-                                st.markdown(f"- **[{s_lbl}]** {s_title}")
-
-        # Mainkan pembaca suara jika saklar Suara Balasan aktif dan ada balasan baru
         if st.session_state.get("pending_tts_text"):
             tts_to_play = st.session_state.pop("pending_tts_text")
             speak_text_in_browser(tts_to_play)
 
-        # 2. STICKY BOTTOM ACTION DOCK ('➕' & '🎤 Suara' NEMPEL DI BAWAH DEKAT CHAT INPUT)
-        popover_attached_bytes = None
-        quick_clicked_query = None
-        voice_transcribed_query = None
-        use_live_web = st.session_state.get("opt_live_web", True)
-        force_img_gen = st.session_state.get("opt_force_img", False) if not is_ops_mode else False
-        tts_enabled = st.session_state.get("opt_tts_reply", False)
-
-        bottom_dock = st.container()
-        with bottom_dock:
-            st.markdown('<div id="dc-bottom-dock-start"></div>', unsafe_allow_html=True)
-            dk1, dk2, dk3, dk4 = st.columns([0.85, 1.15, 3.2, 0.8])
-
-            with dk1:
-                plus_menu = st.popover("➕", use_container_width=True, help="Kamera, Upload Foto, & Opsi Pintar")
-                with plus_menu:
-                    st.markdown("**📎 Lampiran & Kamera**")
-                    if SUPPORTS_CHAT_ACCEPT_FILE:
-                        st.caption("💡 *Tips: Anda juga bisa langsung tekan **Ctrl + V** (Paste) foto di kolom ketik bawah!*")
-                    pop_up_file = st.file_uploader(
-                        "Pilih Foto (JPG/PNG/WEBP):",
-                        type=["png", "jpg", "jpeg", "webp"],
-                        key=f"pop_img_{state_key}_{st.session_state[upl_ver_key]}"
+        # Tombol Mikrofon Bulat Minimalis (Hanya muncul jika versi Streamlit belum mendukung mic di dalam chat_input)
+        fallback_voice_query = None
+        if (not SUPPORTS_CHAT_ACCEPT_AUDIO) and SUPPORTS_AUDIO_INPUT:
+            mic_fab = st.container()
+            with mic_fab:
+                st.markdown('<div id="dc-float-mic"></div>', unsafe_allow_html=True)
+                with st.popover("🎤", help="Tanya dengan suara"):
+                    rec_aud = st.audio_input(
+                        "Suara:",
+                        key=f"aud_in_{state_key}_{st.session_state[mic_ver_key]}",
+                        label_visibility="collapsed"
                     )
-                    open_cam = st.toggle(
-                        "📷 Buka Kamera HP / Laptop",
-                        value=False,
-                        key=f"pop_cam_tg_{state_key}_{st.session_state[upl_ver_key]}"
-                    )
-                    pop_cam_file = None
-                    if open_cam:
-                        pop_cam_file = st.camera_input(
-                            "Jepret Foto:",
-                            key=f"pop_cam_in_{state_key}_{st.session_state[upl_ver_key]}"
-                        )
+                    if rec_aud is not None:
+                        aud_bytes = rec_aud.getvalue()
+                        aud_hash = hashlib.md5(aud_bytes).hexdigest()
+                        if aud_hash != st.session_state.get("last_processed_audio_hash"):
+                            st.session_state["last_processed_audio_hash"] = aud_hash
+                            with st.spinner("DC Marunda AI sedang mendengarkan..."):
+                                trans_txt, _ = transcribe_voice_input(
+                                    aud_bytes,
+                                    ACTIVE_KEYS,
+                                    filename=getattr(rec_aud, "name", "suara.wav"),
+                                    mime_type=getattr(rec_aud, "type", "audio/wav")
+                                )
+                            st.session_state[mic_ver_key] += 1
+                            if trans_txt:
+                                fallback_voice_query = trans_txt
 
-                    picked_pop_media = pop_cam_file if pop_cam_file is not None else pop_up_file
-                    if picked_pop_media is not None:
-                        popover_attached_bytes = picked_pop_media.getvalue()
-                        st.image(popover_attached_bytes, caption="✅ Foto siap dikirim", width=170)
-                        if st.button("❌ Lepas Foto", use_container_width=True, key=f"det_pop_{state_key}"):
-                            st.session_state[upl_ver_key] += 1
-                            st.rerun()
-
-                    st.markdown("---")
-                    st.markdown("**⚙️ Pengaturan Asisten**")
-                    tts_enabled = st.toggle("🔊 Bacakan Jawaban AI (Suara)", value=tts_enabled, key="opt_tts_reply")
-
-                    if not is_ops_mode:
-                        use_live_web = st.toggle("🌐 Pencarian Internet Live", value=use_live_web, key="opt_live_web")
-                        force_img_gen = st.toggle("🎨 Mode Buat Gambar AI", value=force_img_gen, key="opt_force_img")
-                    else:
-                        st.markdown("**⚡ Pertanyaan Cepat Operasional:**")
-                        if st.button("📊 Rekap Damage Bulanan", use_container_width=True):
-                            quick_clicked_query = "Tampilkan rekap total value warehouse damage bulanan beserta brand tertinggi"
-                        if st.button("🏆 Top 10 Brand BS", use_container_width=True):
-                            quick_clicked_query = "Tampilkan 10 brand dengan nilai warehouse damage tertinggi"
-                        if st.button("🎯 Ringkasan KPI", use_container_width=True):
-                            quick_clicked_query = "Tampilkan ringkasan data KPI DC Marunda"
-                        if st.button("💻 Daftar T-Code SAP", use_container_width=True):
-                            quick_clicked_query = "Tampilkan daftar transaksi dan T-Code SAP Fiori yang tersedia"
-
-            with dk2:
-                mic_menu = st.popover("🎤 Suara", use_container_width=True, help="Tanya langsung pakai suara")
-                with mic_menu:
-                    st.markdown("**🎤 Tanya Pakai Suara**")
-                    if SUPPORTS_AUDIO_INPUT:
-                        st.caption("Klik ikon mikrofon, ucapkan pertanyaan Anda, lalu klik **Stop** — otomatis terkirim!")
-                        recorded_audio = st.audio_input(
-                            "Rekam Suara:",
-                            key=f"aud_in_{state_key}_{st.session_state[mic_ver_key]}",
-                            label_visibility="collapsed"
-                        )
-                        if recorded_audio is not None:
-                            aud_bytes = recorded_audio.getvalue()
-                            aud_hash = hashlib.md5(aud_bytes).hexdigest()
-                            if aud_hash != st.session_state.get("last_processed_audio_hash"):
-                                st.session_state["last_processed_audio_hash"] = aud_hash
-                                with st.spinner("🎧 Mendengarkan & mengubah suara ke teks..."):
-                                    trans_txt, trans_err = transcribe_voice_input(aud_bytes, ACTIVE_KEYS)
-                                st.session_state[mic_ver_key] += 1
-                                if trans_txt:
-                                    voice_transcribed_query = trans_txt
-                                else:
-                                    st.warning(f"Suara kurang jelas ({trans_err}). Silakan coba rekam ulang.")
-                    else:
-                        st.info("Fitur mikrofon membutuhkan versi Streamlit terbaru.")
-
-            with dk3:
-                if popover_attached_bytes:
-                    st.markdown('<div class="dc-dock-hint">📸 <b>Foto kamera/upload siap!</b> Ketik pertanyaan di bawah.</div>', unsafe_allow_html=True)
-                elif force_img_gen and not is_ops_mode:
-                    st.markdown('<div class="dc-dock-hint">🎨 <b>Mode Buat Gambar Aktif</b> — Ketik deskripsi visual di bawah.</div>', unsafe_allow_html=True)
-                elif is_ops_mode:
-                    hint_paste = "Copas foto (<b>Ctrl+V</b>), " if SUPPORTS_CHAT_ACCEPT_FILE else ""
-                    st.markdown(f'<div class="dc-dock-hint">🔒 <b>Data Gudang</b> • {hint_paste}klik <b>➕</b> atau <b>🎤 Suara</b></div>', unsafe_allow_html=True)
-                else:
-                    hint_paste = "Copas foto (<b>Ctrl+V</b>), " if SUPPORTS_CHAT_ACCEPT_FILE else ""
-                    st.markdown(f'<div class="dc-dock-hint">✨ <b>Gemini + Web</b> • {hint_paste}klik <b>➕</b> atau <b>🎤 Suara</b></div>', unsafe_allow_html=True)
-
-            with dk4:
-                if st.button("🗑️", key=f"clr_{state_key}", use_container_width=True, help="Bersihkan riwayat chat ini"):
-                    del st.session_state[state_key]
-                    st.rerun()
-
-            st.markdown('<div id="dc-bottom-dock-end"></div>', unsafe_allow_html=True)
-
-        # 3. KOLOM CHAT INPUT BAWAH (MENDUKUNG LANGSUNG CTRL+V PASTE FOTO & TOMBOL '+' BAWAAN)
-        if is_ops_mode:
-            placeholder_txt = "Ketik / Ctrl+V foto label MID, tanya jadwal, SAP, atau Kata Kunci insentif..."
-        elif force_img_gen:
-            placeholder_txt = "Deskripsikan gambar yang ingin dibuat (contoh: Poster K3 forklift di gudang)..."
-        else:
-            placeholder_txt = "Ketik / Ctrl+V foto langsung di sini, tanya berita terbaru, atau 'Buatkan gambar...'..."
-
+        # Satu Bar Input Utama di Bawah ('+' di Kiri, Ketik/Paste di Tengah, Mic & Kirim di Kanan)
+        placeholder_txt = "Tanya data operasional..." if is_ops_mode else "Tanya DC Marunda AI..."
         chat_bar_files_bytes = None
+        chat_bar_audio_file = None
         typed_query = None
 
+        chat_kwargs = {}
         if SUPPORTS_CHAT_ACCEPT_FILE:
-            raw_chat_val = st.chat_input(
-                f"Halo {user_nama}, {placeholder_txt}",
-                accept_file=True,
-                file_type=["png", "jpg", "jpeg", "webp"]
-            )
-            if raw_chat_val is not None:
-                if isinstance(raw_chat_val, str):
-                    typed_query = raw_chat_val.strip()
-                else:
-                    typed_query = str(getattr(raw_chat_val, "text", "") or "").strip()
-                    attached_files = getattr(raw_chat_val, "files", []) or []
-                    if attached_files:
-                        chat_bar_files_bytes = attached_files[0].getvalue()
-                        if not typed_query:
-                            typed_query = (
-                                "Tolong baca informasi produk/MID/data operasional pada gambar ini dan carikan datanya di tabel."
-                                if is_ops_mode
-                                else "Tolong amati dan jelaskan isi gambar ini secara detail."
-                            )
-        else:
-            raw_chat_val = st.chat_input(f"Halo {user_nama}, {placeholder_txt}")
-            if raw_chat_val:
+            chat_kwargs["accept_file"] = True
+            chat_kwargs["file_type"] = ["png", "jpg", "jpeg", "webp"]
+        if SUPPORTS_CHAT_ACCEPT_AUDIO:
+            chat_kwargs["accept_audio"] = True
+
+        raw_chat_val = st.chat_input(placeholder_txt, **chat_kwargs)
+
+        if raw_chat_val is not None:
+            if isinstance(raw_chat_val, str):
                 typed_query = raw_chat_val.strip()
+            else:
+                typed_query = str(getattr(raw_chat_val, "text", "") or "").strip()
+                attached_files = getattr(raw_chat_val, "files", []) or []
+                if attached_files:
+                    chat_bar_files_bytes = attached_files[0].getvalue()
+                chat_bar_audio_file = getattr(raw_chat_val, "audio", None)
 
-        # Gabungkan sumber gambar (prioritas: Ctrl+V / klip di chat_input -> kamera/upload di tombol ➕)
-        final_attached_bytes = chat_bar_files_bytes or popover_attached_bytes
+        # Jika ada rekaman suara langsung dari dalam chat_input
+        native_voice_query = None
+        if chat_bar_audio_file is not None and not typed_query:
+            with st.spinner("DC Marunda AI sedang mendengarkan..."):
+                native_voice_query, _ = transcribe_voice_input(
+                    chat_bar_audio_file.getvalue(),
+                    ACTIVE_KEYS,
+                    filename=getattr(chat_bar_audio_file, "name", "suara.wav"),
+                    mime_type=getattr(chat_bar_audio_file, "type", "audio/wav")
+                )
 
-        # Gabungkan sumber pertanyaan (ketik / paste -> rekaman suara 🎤 -> tombol cepat ⚡)
+        if chat_bar_files_bytes and not typed_query and not native_voice_query:
+            typed_query = (
+                "Tolong baca data produk/MID pada gambar ini dan cocokkan dengan tabel operasional."
+                if is_ops_mode
+                else "Tolong amati dan jelaskan gambar ini."
+            )
+
         is_from_voice = False
         if typed_query:
             user_query = typed_query
-        elif voice_transcribed_query:
-            user_query = voice_transcribed_query
+        elif native_voice_query:
+            user_query = native_voice_query
+            is_from_voice = True
+        elif fallback_voice_query:
+            user_query = fallback_voice_query
             is_from_voice = True
         else:
-            user_query = quick_clicked_query
+            user_query = None
 
-        # Jika user jepret kamera di ➕ lalu tekan suara atau kirim
         if user_query:
             if not ACTIVE_KEYS and not GEMINI_API_KEY:
-                st.error("Gagal membaca API Key di Secrets Streamlit!")
+                st.error("Konfigurasi kunci AI belum ditemukan di Secrets.")
             else:
                 prev_user_q = ""
                 for past_m in reversed(st.session_state[state_key]):
@@ -3060,13 +3033,13 @@ if is_valid_user:
                         break
 
                 want_image_gen = (not is_ops_mode) and is_image_generation_intent(
-                    user_query, has_attached_image=bool(final_attached_bytes and not force_img_gen), force_mode=force_img_gen
+                    user_query, has_attached_image=bool(chat_bar_files_bytes)
                 )
 
                 compressed_user_img = None
                 img_b64_payload = None
-                if final_attached_bytes and (not want_image_gen):
-                    compressed_user_img, img_b64_payload = prepare_image_for_vision(final_attached_bytes)
+                if chat_bar_files_bytes and (not want_image_gen):
+                    compressed_user_img, img_b64_payload = prepare_image_for_vision(chat_bar_files_bytes)
 
                 display_user_text = f"🎤 *{user_query}*" if is_from_voice else user_query
                 user_msg_entry = {
@@ -3076,134 +3049,115 @@ if is_valid_user:
                 }
                 if compressed_user_img:
                     user_msg_entry["image_bytes"] = compressed_user_img
-                    user_msg_entry["image_caption"] = "Foto Lampiran"
 
                 st.session_state[state_key].append(user_msg_entry)
+                with st.chat_message("user"):
+                    if compressed_user_img:
+                        st.image(compressed_user_img, width=260)
+                    st.markdown(display_user_text)
 
                 # =============================================================
-                # CABANG A: PEMBUATAN GAMBAR AI (MODE DI LUAR OPERASIONAL)
+                # CABANG A: PEMBUATAN GAMBAR
                 # =============================================================
                 if want_image_gen:
-                    with st.spinner("🎨 Meracik visual & membuat gambar AI (biasanya 5–15 detik)..."):
-                        en_visual_prompt, id_cap = craft_image_prompt_smart(user_query, ACTIVE_KEYS)
-                        gen_bytes, gen_err = generate_free_ai_image(en_visual_prompt)
+                    with st.spinner("DC Marunda AI sedang membuat gambar..."):
+                        en_visual_prompt = craft_image_prompt_smart(user_query, ACTIVE_KEYS)
+                        gen_bytes, _ = generate_free_ai_image(en_visual_prompt)
 
                     if gen_bytes:
-                        reply_md = f"{id_cap}\n\n*Prompt Visual:* `{en_visual_prompt}`"
                         st.session_state[state_key].append({
                             "role": "assistant",
-                            "content": reply_md,
+                            "content": "",
                             "image_bytes": gen_bytes,
                             "is_generated_image": True
                         })
                         img_indices = [i for i, m in enumerate(st.session_state[state_key]) if m.get("image_bytes")]
                         for old_i in img_indices[:-5]:
                             st.session_state[state_key][old_i].pop("image_bytes", None)
-                        log_chat_to_sheet(user_nik, user_nama, f"[Buat Gambar AI] {user_query}", f"Generated: {en_visual_prompt}")
+                        log_chat_to_sheet(user_nik, user_nama, f"[Gambar] {user_query}", "Gambar berhasil dibuat")
                     else:
-                        err_msg = f"⚠️ Server generator gambar gratis sedang padat ({gen_err}). Silakan coba kirim ulang beberapa detik lagi."
-                        st.session_state[state_key].append({"role": "assistant", "content": err_msg})
-
-                    if popover_attached_bytes:
-                        st.session_state[upl_ver_key] += 1
+                        st.session_state[state_key].append({
+                            "role": "assistant",
+                            "content": "⚠️ Layanan pembuat gambar sedang padat, silakan coba sesaat lagi."
+                        })
                     st.rerun()
 
                 # =============================================================
-                # CABANG B: TANYA GAMBAR DI LUAR OPERASIONAL (GEMINI VISION 4096)
+                # CABANG B: TANYA GAMBAR (MODE UMUM)
                 # =============================================================
                 elif (not is_ops_mode) and img_b64_payload:
-                    with st.spinner("👁️ Google Gemini sedang mengamati detail foto..."):
+                    with st.spinner("DC Marunda AI sedang mengamati gambar..."):
                         vis_reply, vis_err = analyze_image_multimodal(user_query, img_b64_payload, user_nama, ACTIVE_KEYS)
 
                     if vis_reply:
                         st.session_state[state_key].append({"role": "assistant", "content": vis_reply})
                         if tts_enabled:
                             st.session_state["pending_tts_text"] = vis_reply
-                        log_chat_to_sheet(user_nik, user_nama, f"[Vision Umum] {user_query}", vis_reply)
+                        log_chat_to_sheet(user_nik, user_nama, f"[Foto] {user_query}", vis_reply)
                     else:
-                        fail_msg = f"⚠️ Gagal membaca foto ({vis_err})."
-                        st.session_state[state_key].append({"role": "assistant", "content": fail_msg})
-
-                    if popover_attached_bytes:
-                        st.session_state[upl_ver_key] += 1
+                        st.session_state[state_key].append({"role": "assistant", "content": f"⚠️ {vis_err}"})
                     st.rerun()
 
                 # =============================================================
-                # CABANG C: TANYA OPERASIONAL (+ FOTO OPERASIONAL) & CHAT UMUM
+                # CABANG C: CHAT OPERASIONAL & UMUM (MURNI DC MARUNDA AI)
                 # =============================================================
                 else:
                     bot_reply = None
                     web_sources = []
-                    last_err = "Gagal memproses pesan."
                     wib_today_str = datetime.now(timezone(timedelta(hours=7))).strftime("%d %B %Y")
 
-                    # Jika di Mode Operasional ada lampiran foto (misal foto kardus/MID/tabel SAP)
-                    ops_img_keywords = ""
-                    ops_img_reading = ""
-                    if is_ops_mode and img_b64_payload:
-                        with st.spinner("👁️ Membaca teks/MID pada foto & mencocokkan ke Google Sheet..."):
+                    with st.spinner("DC Marunda AI sedang menjawab..."):
+                        ops_img_keywords = ""
+                        ops_img_reading = ""
+                        if is_ops_mode and img_b64_payload:
                             ops_img_keywords, ops_img_reading, _ = extract_operational_clues_from_image(
                                 img_b64_payload, user_query, user_nama, ACTIVE_KEYS
                             )
 
-                    if (not is_ops_mode) and GEMINI_API_KEY:
-                        with st.spinner("✨ Google Gemini sedang mencari referensi & menyusun jawaban..."):
-                            g_ans, g_srcs, g_err = ask_gemini_general(
-                                user_query, st.session_state[state_key], user_nama, ACTIVE_KEYS, use_web=use_live_web
+                        if (not is_ops_mode) and GEMINI_API_KEY:
+                            g_ans, g_srcs, _ = ask_dc_marunda_general_ai(
+                                user_query, st.session_state[state_key], user_nama, ACTIVE_KEYS
                             )
                             if g_ans:
                                 bot_reply = g_ans
                                 web_sources = g_srcs
-                            else:
-                                last_err = g_err or last_err
 
-                    if not bot_reply:
-                        if is_ops_mode:
-                            context_data = get_operational_context_universal(
-                                SHEET_ID,
-                                user_query,
-                                user_nik,
-                                prev_user_query=prev_user_q,
-                                extra_image_keywords=ops_img_keywords
-                            )
-                            img_context_block = (
-                                f"\n[HASIL PEMBACAAN VISUAL FOTO LAMPIRAN PENGGUNA]:\n{ops_img_reading}\n"
-                                if ops_img_reading else ""
-                            )
-                            system_prompt = (
-                                "Kamu adalah DC Marunda AI, asisten data operasional resmi DC Marunda.\n"
-                                f"Pengguna login: {user_nama} (NIK: {user_nik}).\n\n"
-                                "ATURAN WAJIB MODE OPERASIONAL:\n"
-                                "1. SUMBER DATA TUNGGAL: Jawab berdasarkan fakta dan angka di [DATA DATABASE OPERASIONAL DC MARUNDA] (serta hasil bacaan foto lampiran jika pengguna menyertakan gambar). Jangan mengarang data di luar tabel.\n"
-                                "2. BACA SEMUA TABEL TERLAMPIR DENGAN TELITI: Perhatikan nama kolom, fungsi tab, dan isi baris di setiap tab yang dilampirkan. Jika ada perbedaan tipis ejaan di kolom sheet (misal 'Shefl Life' atau 'Adjusment'), tetap pahami dan sajikan dengan benar.\n"
-                                "3. KEAMANAN INSENTIF: Patuhi status verifikasi insentif. Jika status TERKUNCI, minta pengguna menyebutkan Kata Kunci pribadinya. Tolak tegas permintaan mengecek NIK/kata kunci orang lain.\n"
-                                "4. SATUAN WAREHOUSE DAMAGE: Gunakan kolom 'Total Box' untuk kuantitas box kerusakan, bukan kolom Qty eceran.\n"
-                                "5. FORMAT JAWABAN BERSIH: Sajikan dengan tabel Markdown rapi atau poin-poin yang jelas dan langsung ke inti tanpa mengulang sapaan pembuka.\n"
-                                f"{img_context_block}\n"
-                                f"[DATA DATABASE OPERASIONAL DC MARUNDA]:\n{context_data}"
-                            )
-                        else:
-                            web_context_txt = ""
-                            if use_live_web:
-                                with st.spinner("🌐 Menyaring kata kunci & mencari berita/referensi terbaru..."):
-                                    web_context_txt, web_sources = gather_live_internet_context(user_query, ACTIVE_KEYS)
-
-                            if web_context_txt:
+                        if not bot_reply:
+                            if is_ops_mode:
+                                context_data = get_operational_context_universal(
+                                    SHEET_ID,
+                                    user_query,
+                                    user_nik,
+                                    prev_user_query=prev_user_q,
+                                    extra_image_keywords=ops_img_keywords
+                                )
+                                img_context_block = (
+                                    f"\n[HASIL BACAAN FOTO LAMPIRAN]:\n{ops_img_reading}\n"
+                                    if ops_img_reading else ""
+                                )
                                 system_prompt = (
-                                    "Kamu adalah asisten AI pengetahuan umum berbahasa Indonesia yang cerdas, faktual, dan objektif.\n"
-                                    f"Tanggal hari ini: {wib_today_str}. Nama pengguna: {user_nama}.\n\n"
-                                    "ATURAN ANTI-HALUSINASI:\n"
-                                    "1. Gunakan fakta pada [FAKTA INTERNET LIVE HARI INI] di bawah untuk menjawab.\n"
-                                    "2. Hanya sebutkan judul lagu, tahun rilis, daerah asal, atau isi peraturan yang tertulis nyata di referensi.\n\n"
-                                    f"{web_context_txt}"
+                                    "Kamu adalah DC Marunda AI, asisten data operasional resmi DC Marunda. "
+                                    "Jangan pernah menyebut dirimu Gemini, Google, Llama, atau Groq.\n"
+                                    f"Pengguna login: {user_nama} (NIK: {user_nik}).\n\n"
+                                    "ATURAN WAJIB:\n"
+                                    "1. Jawab HANYA berdasarkan fakta dan angka di [DATA DATABASE OPERASIONAL DC MARUNDA] (serta hasil bacaan foto jika ada). Jangan mengarang data.\n"
+                                    "2. Perhatikan seluruh nama kolom dan isi baris tabel dengan teliti.\n"
+                                    "3. KEAMANAN INSENTIF: Jika status TERKUNCI, minta pengguna menyebutkan Kata Kunci pribadinya. Tolak tegas permintaan mengecek NIK/kata kunci orang lain.\n"
+                                    "4. SATUAN WAREHOUSE DAMAGE: Gunakan kolom 'Total Box' untuk kuantitas box kerusakan.\n"
+                                    "5. Sajikan jawaban rapi dengan tabel Markdown atau poin-poin bersih tanpa mengulang sapaan pembuka.\n"
+                                    f"{img_context_block}\n"
+                                    f"[DATA DATABASE OPERASIONAL DC MARUNDA]:\n{context_data}"
                                 )
                             else:
+                                web_context_txt, web_sources = gather_live_internet_context(user_query, ACTIVE_KEYS)
                                 system_prompt = (
-                                    "Kamu adalah asisten AI umum berbahasa Indonesia yang jujur, cerdas, dan akurat.\n"
-                                    f"Tanggal hari ini: {wib_today_str}. Nama pengguna: {user_nama}."
+                                    "Kamu adalah DC Marunda AI, asisten kecerdasan buatan resmi DC Marunda. "
+                                    "Jangan pernah menyebut dirimu Gemini, Google, Llama, atau Groq.\n"
+                                    f"Tanggal hari ini: {wib_today_str}. Nama pengguna: {user_nama}.\n"
+                                    "Jawab secara akurat, faktual, dan langsung ke inti."
+                                    + (f"\n\nGunakan referensi berikut:\n{web_context_txt}" if web_context_txt else "")
                                 )
 
-                        with st.spinner("Memproses jawaban..."):
                             messages_payload = [{"role": "system", "content": system_prompt}]
                             for msg in st.session_state[state_key][-4:]:
                                 messages_payload.append({
@@ -3242,20 +3196,15 @@ if is_valid_user:
                                             if cleaned_ans:
                                                 bot_reply = cleaned_ans
                                                 break
-                                        except Exception as m_err:
-                                            last_err = str(m_err)
+                                        except Exception:
                                             continue
                                     if bot_reply:
                                         break
-                                except Exception as err:
-                                    last_err = str(err)
+                                except Exception:
                                     continue
 
                             if (not bot_reply) and is_ops_mode and GEMINI_API_KEY:
-                                bot_reply = ask_gemini_operational_backup(system_prompt, st.session_state[state_key], user_query)
-
-                    if popover_attached_bytes:
-                        st.session_state[upl_ver_key] += 1
+                                bot_reply = ask_dc_marunda_operational_backup(system_prompt, st.session_state[state_key], user_query)
 
                     if bot_reply:
                         st.session_state[state_key].append({
@@ -3269,8 +3218,16 @@ if is_valid_user:
                         log_chat_to_sheet(user_nik, user_nama, f"[{mode_pilihan}] {tag_voice}{user_query}", bot_reply)
                         st.rerun()
                     else:
-                        st.error(f"Gagal memproses pesan: {last_err}")
+                        st.error("DC Marunda AI sedang sibuk, silakan kirim ulang pesan Anda.")
 
 else:
-    st.info("🔒 Silakan masukkan NIK resmi Anda pada menu sidebar di sebelah kiri untuk membuka layanan DC Marunda AI.")
-    st.chat_input("🔒 Akses Dikunci: Masukkan NIK resmi Anda di sidebar terlebih dahulu...", disabled=True)
+    st.markdown(
+        """
+        <div class="dc-empty-state">
+            <div class="dc-empty-hello">DC Marunda AI</div>
+            <div class="dc-empty-sub">Masukkan NIK Anda di menu sebelah kiri untuk memulai</div>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+    st.chat_input("Masukkan NIK di sidebar terlebih dahulu...", disabled=True)
