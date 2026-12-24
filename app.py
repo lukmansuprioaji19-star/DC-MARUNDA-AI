@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 from urllib.parse import quote
 from datetime import datetime, timezone, timedelta
 
+import error_picking as ep
+
 try:
     from PIL import Image
     HAS_PIL = True
@@ -44,14 +46,16 @@ CORE_OPERATIONAL_TABS = [
     "KPI",
     "PENCAPAIAN",
     "T-CODE",
+    "ERROR PICKING",
 ]
 
 DEFAULT_TAB_DESCRIPTIONS = {
     "mid": "Master barang, kode MID, deskripsi produk, MG2, PCS INBOX, isi dalam box, Shelf Life, batas 75% Terima MT, ED / expired",
-    "identitas": "Profil karyawan, NIK, nama, job/jabatan, jadwal masuk shift, tempat tanggal lahir, ulang tahun, kontak",
+    "identitas": "Direktori karyawan internal, NIK, nama, job/jabatan, jadwal masuk shift, tempat tanggal lahir, ulang tahun, kontak kerja",
     "kpi": "Indikator performa gudang DC Marunda, target dan realisasi KPI, WHU, OFR",
     "pencapaian": "Produktivitas karyawan mingguan, Week 1 sampai Week 5 average Qty BOX",
     "t-code": "Panduan transaksi SAP Fiori, Tcode, langkah Cycle Count, Reservasi, Picking Marketing, Wavepick, Running SPKB, Adjustment",
+    "error picking": "Catatan kesalahan picking, kurang picking, lebih picking, tertukar item, wavepick, picker, checker, zona",
 }
 
 RESTRICTED_TABS_LOWER = {
@@ -150,7 +154,7 @@ def get_3d_avatars_base64():
 
 AI_AVATAR_URI, USER_AVATAR_URI = get_3d_avatars_base64()
 
-# 3. Inject CSS: Kunci Warna Terang di HP, Lebar Simetris 780px, & Avatar 3D
+# 3. Inject CSS: Kunci Warna Terang di HP, Lebar Simetris 780px, 4 Tab Rapi, & Avatar 3D
 st.markdown(
     f"""
     <head>
@@ -163,7 +167,7 @@ st.markdown(
         <link rel='apple-touch-icon' href='logo.png'>
     </head>
     <style>
-        /* PAKSA TEMA TERANG KONSISTEN DI HP (ANDROID/IOS) & PC */
+        /* KUNCI TEMA TERANG KONSISTEN DI HP (ANDROID/IOS) & PC */
         :root, html, body, .stApp {{
             color-scheme: light only !important;
             --primary-color: #c8102e !important;
@@ -199,7 +203,7 @@ st.markdown(
             color: #0f172a !important;
         }}
 
-        /* KUNCI LEBAR SIMETRIS (TIDAK MELEBAR KE UJUNG MONITOR) */
+        /* KUNCI LEBAR SIMETRIS 780PX */
         [data-testid="stMainBlockContainer"],
         .main .block-container {{
             max-width: 780px !important;
@@ -232,7 +236,7 @@ st.markdown(
             background-color: transparent !important;
         }}
 
-        /* STICKY TOP HEADER PENUH SEJAJAR KOLOM CHAT */
+        /* STICKY TOP HEADER & 4 TAB MENU PROPORSIONAL DI HP */
         div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) {{
             position: sticky !important;
             top: 2.7rem !important;
@@ -240,15 +244,20 @@ st.markdown(
             width: 100% !important;
             background: rgba(255, 255, 255, 0.97) !important;
             backdrop-filter: blur(10px);
-            padding: 0.5rem 0.75rem 0.55rem 0.75rem !important;
+            padding: 0.5rem 0.7rem 0.55rem 0.7rem !important;
             margin-bottom: 0.65rem !important;
             border-radius: 14px !important;
             border: 1px solid #e2e8f0 !important;
             border-top: 3px solid #c8102e !important;
             box-shadow: 0 6px 18px -8px rgba(15, 23, 42, 0.12) !important;
         }}
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) [data-testid="stBaseButton-segmented_control"],
+        div[data-testid="stVerticalBlock"] > div:has(#dc-sticky-start):has(#dc-sticky-end) button[kind="segmented_control"] {{
+            font-size: 0.8rem !important;
+            padding: 0.28rem 0.55rem !important;
+        }}
 
-        /* AVATAR 3D BERGERAK MENGGANTIKAN IKON KOTAK KAKU */
+        /* AVATAR 3D BERGERAK */
         @keyframes dcFloatAvatar {{
             0%, 100% {{ transform: translateY(0px); }}
             50% {{ transform: translateY(-2.5px); }}
@@ -362,10 +371,8 @@ st.markdown(
         /* Sembunyikan penanda anchor */
         div[data-testid="stElementContainer"]:has(#dc-sticky-start),
         div[data-testid="stElementContainer"]:has(#dc-sticky-end),
-        div[data-testid="stElementContainer"]:has(#dc-float-mic),
         div.element-container:has(#dc-sticky-start),
-        div.element-container:has(#dc-sticky-end),
-        div.element-container:has(#dc-float-mic) {{
+        div.element-container:has(#dc-sticky-end) {{
             height: 0px !important;
             min-height: 0px !important;
             margin: 0px !important;
@@ -446,7 +453,7 @@ st.markdown(
             box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04) !important;
         }}
         div[data-testid="stMetricValue"] {{
-            font-size: 1.15rem !important;
+            font-size: 1.12rem !important;
             font-weight: 800 !important;
             color: #0f172a !important;
             white-space: normal !important;
@@ -507,11 +514,9 @@ def clean_llm_output(raw_text):
 # ENGINE NGOBROL SUARA DUA ARAH (REAL-TIME VOICE & TOMBOL PUTAR ULANG)
 # =========================================================================
 def build_natural_speech_text(markdown_text):
-    """Mengambil kalimat inti yang enak didengar telinga tanpa membacakan garis tabel."""
     if not markdown_text:
         return ""
     txt = re.sub(r'```.*?```', ' ', str(markdown_text), flags=re.DOTALL)
-    # Buang baris tabel markdown agar tidak dieja kaku, cukup baca ringkasan lisannya
     non_table_lines = []
     for ln in txt.splitlines():
         s = ln.strip()
@@ -530,7 +535,6 @@ def build_natural_speech_text(markdown_text):
     return clean_p
 
 def speak_immediately_js(spoken_text):
-    """Memutar suara Bahasa Indonesia secara instan tanpa menunggu reload halaman."""
     if not spoken_text:
         return
     js_txt = json.dumps(spoken_text)
@@ -569,7 +573,6 @@ def speak_immediately_js(spoken_text):
     )
 
 def render_mini_voice_player(markdown_text, btn_id):
-    """Tombol kecil Putar / Berhenti Suara di bawah jawaban AI (aman untuk semua HP)."""
     spoken = build_natural_speech_text(markdown_text)
     if not spoken:
         return
@@ -624,6 +627,7 @@ def transcribe_voice_input(audio_bytes, active_groq_keys, filename="suara.wav", 
 
     vocab_hint = (
         "DC Marunda, MID, MG2, PCS INBOX, Shelf Life, Terima MT, Warehouse Damage, "
+        "Error Picking, Kurang Picking, Lebih Picking, Tertukar Item, Checker, Zero Error, "
         "Inbound, Handling, Outbound, Hama, SKR, T-Code, SAP Fiori, Wavepick, SPKB, "
         "KPI, WHU, OFR, Insentif, Pencapaian, Zone A, Eceran, Mama Lemon, Soklin, Sedaap."
     )
@@ -763,7 +767,7 @@ def build_gemini_contents(history_msgs, current_user_query):
 # =========================================================================
 def search_wikipedia_summary(query_str):
     results = []
-    headers = {"User-Agent": "DCMarundaAI/5.9 (Warehouse Assistant; Indonesia)"}
+    headers = {"User-Agent": "DCMarundaAI/6.0 (Warehouse Assistant; Indonesia)"}
     clean_q = re.sub(r'\b(saya|mau|tanya|soal|tentang|dong|siapa|apa|itu|terbaru|boming)\b', ' ', query_str, flags=re.I)
     clean_q = re.sub(r'\s+', ' ', clean_q).strip() or query_str
     for lang in ["id", "en"]:
@@ -835,7 +839,7 @@ def ask_dc_marunda_general_ai(user_query, history_msgs, user_nama):
 
     base_sys = (
         f"Kamu adalah DC Marunda AI, asisten cerdas resmi DC Marunda (sedang mengobrol dengan {user_nama}). "
-        "Jangan pernah menyebut dirimu Gemini, Google, Llama, atau Groq. "
+        "Jangan menyebut dirimu Gemini, Google, Llama, atau Groq. "
         f"Tanggal hari ini: {wib_today}. "
         "GAYA JAWABAN NGOBROL & RINGKAS: Awali jawaban dengan 1-2 kalimat lisan yang hangat, natural, dan langsung menjawab inti pertanyaan (enak didengar saat dibacakan suara), "
         "lalu berikan poin-poin rapi seperlunya saja agar tidak terlalu panjang memenuhi layar HP. Jangan mengarang fakta palsu."
@@ -872,7 +876,6 @@ def ask_dc_marunda_general_ai(user_query, history_msgs, user_nama):
         except Exception as e:
             last_err = str(e)
 
-    # Fallback referensi Wikipedia + RSS Berita
     refs = search_wikipedia_summary(user_query) + search_news_rss_id(user_query)
     ref_txt = "\n".join(f"- {r['title']}: {r['snippet']}" for r in refs[:7])
     sys_fb = base_sys + (f"\n\nReferensi Terkini:\n{ref_txt}" if ref_txt else "")
@@ -1179,6 +1182,12 @@ def load_sheet_df(sheet_id, tab_name):
             return st.session_state[backup_key]
         return pd.DataFrame()
 
+def load_identitas_df(sheet_id):
+    df_id = load_sheet_df(sheet_id, "IDENTITAS")
+    if df_id.empty:
+        df_id = load_sheet_df(sheet_id, "INDENTITAS")
+    return df_id
+
 def get_operational_registry(sheet_id):
     tabs = list(CORE_OPERATIONAL_TABS)
     canonical_map = {t.lower(): t for t in tabs}
@@ -1229,9 +1238,7 @@ def validate_and_get_user(sheet_id, nik_input):
     if not nik_input or not str(nik_input).strip():
         return False, None
     clean_nik = str(nik_input).strip()
-    df_identitas = load_sheet_df(sheet_id, "IDENTITAS")
-    if df_identitas.empty:
-        df_identitas = load_sheet_df(sheet_id, "INDENTITAS")
+    df_identitas = load_identitas_df(sheet_id)
     if not df_identitas.empty:
         nik_col = next((c for c in df_identitas.columns if "nik" in c.lower()), df_identitas.columns[0])
         nama_col = next((c for c in df_identitas.columns if "nama" in c.lower()), df_identitas.columns[1] if len(df_identitas.columns) > 1 else df_identitas.columns[0])
@@ -1306,7 +1313,7 @@ def get_box_col_name(df):
     return next((c for c in df.columns if "total box" in c.lower()), "Qty" if "Qty" in df.columns else None)
 
 # =========================================================================
-# ENGINE GRAFIK 3D EXECUTIVE LIGHT
+# ENGINE GRAFIK 3D EXECUTIVE LIGHT (WAREHOUSE DAMAGE)
 # =========================================================================
 def adjust_hex_color(hex_str, factor):
     h = str(hex_str).lstrip("#")
@@ -1596,7 +1603,7 @@ def on_card_pill_change(f_key, row_b_num, w_key, l2c):
     st.session_state[f_key][row_b_num] = l2c.get(picked_val, "") if picked_val else ""
 
 # =========================================================================
-# PENCARIAN OPERASIONAL CERDAS + PROTEKSI DATA SENSITIF
+# PENCARIAN OPERASIONAL CERDAS + INTEGRASI ERROR PICKING & ULANG TAHUN
 # =========================================================================
 STOPWORDS_ID = {
     "apa", "apakah", "siapa", "saja", "aja", "yang", "di", "ke", "dari", "dan", "atau",
@@ -1657,10 +1664,9 @@ def search_single_operational_tab(df, tab_name, features, tab_description=""):
 
     df_work = df.copy()
     for c in df_work.columns:
-        if any(k in c.lower() for k in ["mid", "nik"]):
+        if any(k in c.lower() for k in ["mid", "nik", "material", "wavepick"]):
             df_work[c] = df_work[c].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
 
-    # Sembunyikan kolom sensitif (KTP/BPJS) secara default kecuali ditanyakan spesifik agar ringkas & aman
     asks_sensitive_doc = any(k in q_norm for k in ["ktp", "bpjs"])
     if not asks_sensitive_doc:
         drop_priv = [c for c in df_work.columns if any(p in c.lower() for p in ["ktp", "bpjs"])]
@@ -1709,7 +1715,7 @@ def search_single_operational_tab(df, tab_name, features, tab_description=""):
         for z_rx in zone_regexes:
             scores += row_blob.str.contains(z_rx, regex=True, na=False).astype(int) * 35
 
-    id_cols = [c for c in df_work.columns if any(k in c.lower() for k in ["mid", "nik", "tcode", "mg2"])]
+    id_cols = [c for c in df_work.columns if any(k in c.lower() for k in ["mid", "nik", "tcode", "mg2", "material", "wavepick"])]
     unmatched_long_tokens = []
 
     for t in tokens:
@@ -1856,10 +1862,14 @@ def get_user_insentif_data(sheet_id, user_nik, query):
         return "\n--- STATUS KEAMANAN INSENTIF: TERKUNCI! Wajib sebutkan Kata Kunci pribadi terlebih dahulu. ---\n"
     return "\n--- STATUS KEAMANAN INSENTIF: Kolom Kata Kunci tidak ditemukan ---\n"
 
-def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query="", extra_image_keywords=""):
+def get_operational_context_universal(sheet_id, query, user_nik, user_nama="", history_user_queries=None, extra_image_keywords=""):
     q_low = query.lower()
     sections = []
+    past_queries = history_user_queries or []
+    prev_user_query = past_queries[-1] if past_queries else ""
+    recent_history_blob = " ".join(past_queries[-3:]).lower()
 
+    # 1. Cek Gerbang Privasi Insentif
     df_ins = load_sheet_df(sheet_id, "INSENTIF")
     user_has_keyword_in_query = False
     if not df_ins.empty:
@@ -1878,13 +1888,42 @@ def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query
         if user_has_keyword_in_query:
             return "\n".join(sections)
 
+    df_identitas_ref = load_identitas_df(sheet_id)
+
+    # 2. Deteksi Ulang Tahun & Kata Ganti Diri Sendiri ("saya") Termasuk Pertanyaan Susulan ("kalau januari?")
+    bday_triggers = ["ulang tahun", "ultah", "lahir", "kelahiran", "birthday"]
+    bday_query_target = query
+    if (not any(k in q_low for k in bday_triggers)) and any(k in recent_history_blob for k in bday_triggers):
+        # Jika kalimat susulan menyebut bulan / "bulan depan" / "saya" setelah topik ulang tahun
+        if any(re.search(rf'\b{m_w}\b', q_low) for m_w in MONTH_MAP_ID) or any(w in q_low for w in ["bulan", "hari ini", "saya", "aku"]):
+            bday_query_target = f"ulang tahun {query}"
+
+    bday_self_ctx = ep.get_identitas_birthday_and_self_context(
+        df_identitas_ref, bday_query_target, user_nik, user_nama
+    )
+    if bday_self_ctx:
+        sections.append(bday_self_ctx)
+
+    # 3. Deteksi Analisa Error Picking (Top 10, Tren, Most Improved, Zero Error, Keaktifan Pengawas)
+    picking_triggers = [
+        "error picking", "salah picking", "kurang picking", "lebih picking", "tertukar",
+        "picker", "picking", "zero error", "tidak pernah salah", "ga pernah salah",
+        "improve", "membaik", "checker", "pengawas", "wavepick"
+    ]
+    combined_for_trigger = f"{recent_history_blob} {q_low} {extra_image_keywords}".lower()
+    if any(k in combined_for_trigger for k in picking_triggers):
+        df_ep_raw = load_sheet_df(sheet_id, "ERROR PICKING")
+        df_penc_ref = load_sheet_df(sheet_id, "PENCAPAIAN")
+        sections.append(ep.get_error_picking_ai_context(df_ep_raw, df_identitas_ref, df_penc_ref, query))
+
+    # 4. Pindai Paralel Seluruh Tab Operasional (Termasuk Tab Baru di DAFTAR_TABEL)
     active_tabs, tab_descriptions, extra_dmg_kw = get_operational_registry(sheet_id)
     combined_search_str = f"{query} {extra_image_keywords}".strip()
     features = extract_search_features(combined_search_str)
 
     scored_results = []
     for t_name in active_tabs:
-        df_t = load_sheet_df(sheet_id, t_name)
+        df_t = load_identitas_df(sheet_id) if t_name.lower() == "identitas" else load_sheet_df(sheet_id, t_name)
         if df_t.empty:
             continue
         sc, txt = search_single_operational_tab(df_t, t_name, features, tab_description=tab_descriptions.get(t_name.lower(), ""))
@@ -1896,7 +1935,7 @@ def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query
         for t_name in active_tabs:
             if any(existing_t == t_name for _, existing_t, _ in scored_results):
                 continue
-            df_t = load_sheet_df(sheet_id, t_name)
+            df_t = load_identitas_df(sheet_id) if t_name.lower() == "identitas" else load_sheet_df(sheet_id, t_name)
             if df_t.empty:
                 continue
             sc, txt = search_single_operational_tab(df_t, t_name, combined_features, tab_description=tab_descriptions.get(t_name.lower(), ""))
@@ -1907,6 +1946,7 @@ def get_operational_context_universal(sheet_id, query, user_nik, prev_user_query
     for _, _, txt in scored_results[:4]:
         sections.append(txt)
 
+    # 5. Analisa Warehouse Damage
     damage_triggers = {"damage", "rusak", "bad stock", "bad-stock", "bs", "reason", "hama", "skr", "handling", "termahal"} | extra_dmg_kw
     if any(k in combined_search_str.lower() for k in damage_triggers) or (not sections and "brand" in combined_search_str.lower()):
         sections.append(get_damage_analytics_context(sheet_id, combined_search_str))
@@ -1935,7 +1975,7 @@ def log_chat_to_sheet(nik, nama, pertanyaan, jawaban_ai):
         pass
 
 # =========================================================================
-# 6. SIDEBAR SIMPEL & SAKLAR SUARA NGOBROL (DEFAULT AKTIF)
+# 6. SIDEBAR SIMPEL & SAKLAR SUARA NGOBROL
 # =========================================================================
 st.sidebar.header("🔐 DC Marunda AI")
 user_nik = st.sidebar.text_input("NIK Karyawan:", value="", placeholder="Masukkan NIK pribadi...")
@@ -1958,8 +1998,8 @@ if user_nik:
         )
 
         if st.sidebar.button("➕ Percakapan Baru", use_container_width=True):
-            st.session_state["chat_ops_v59"] = []
-            st.session_state["chat_umum_v59"] = []
+            st.session_state["chat_ops_v60"] = []
+            st.session_state["chat_umum_v60"] = []
             st.rerun()
 
         if st.sidebar.button("🔄 Sinkronisasi Data", use_container_width=True):
@@ -1972,7 +2012,7 @@ if user_nik:
         with st.sidebar.expander("📚 Tabel Terhubung"):
             connected_tabs, _, _ = get_operational_registry(SHEET_ID)
             for tb in connected_tabs:
-                df_check = load_sheet_df(SHEET_ID, tb)
+                df_check = load_identitas_df(SHEET_ID) if tb.lower() == "identitas" else load_sheet_df(SHEET_ID, tb)
                 st.caption(f"{'✅' if not df_check.empty else '⚠️'} **{tb}** ({len(df_check)})")
             st.caption("✅ **Warehouse Damage**")
             st.caption("🔒 **INSENTIF**")
@@ -1984,14 +2024,14 @@ else:
     st.sidebar.caption("Masukkan NIK resmi Anda untuk memulai.")
 
 # =========================================================================
-# 7. STICKY TOP BAR MODERN (TANPA BULATAN RADIO KAKU)
+# 7. STICKY TOP BAR MODERN (4 MENU UTAMA: OPERASIONAL, UMUM, DAMAGE, PICKING)
 # =========================================================================
 logo_b64 = get_logo_base64("logo.png")
 logo_img_tag = f'<img src="data:image/png;base64,{logo_b64}" alt="Logo">' if logo_b64 else "🏢"
-MENU_OPTIONS = ["📦 Operasional", "💬 Umum", "⚠️ Damage"]
+MENU_OPTIONS = ["📦 Operasional", "💬 Umum", "⚠️ Damage", "🎯 Picking"]
 
-if "active_menu_v59" not in st.session_state:
-    st.session_state["active_menu_v59"] = MENU_OPTIONS[0]
+if "active_menu_v60" not in st.session_state:
+    st.session_state["active_menu_v60"] = MENU_OPTIONS[0]
 
 sticky_top = st.container()
 with sticky_top:
@@ -2006,13 +2046,13 @@ with sticky_top:
             picked_tab = st.segmented_control(
                 "Menu",
                 options=MENU_OPTIONS,
-                default=st.session_state["active_menu_v59"],
+                default=st.session_state["active_menu_v60"],
                 label_visibility="collapsed",
-                key="seg_menu_v59"
+                key="seg_menu_v60"
             )
             if picked_tab in MENU_OPTIONS:
-                st.session_state["active_menu_v59"] = picked_tab
-            mode_pilihan = st.session_state["active_menu_v59"]
+                st.session_state["active_menu_v60"] = picked_tab
+            mode_pilihan = st.session_state["active_menu_v60"]
         else:
             mode_pilihan = st.radio("Menu", MENU_OPTIONS, horizontal=True, label_visibility="collapsed")
     else:
@@ -2020,13 +2060,29 @@ with sticky_top:
     st.markdown('<div id="dc-sticky-end"></div>', unsafe_allow_html=True)
 
 # =========================================================================
-# 8. KONTEN UTAMA
+# 8. KONTEN UTAMA SESUAI MENU
 # =========================================================================
 if is_valid_user:
     # =====================================================================
+    # MODE 4: DASHBOARD ERROR PICKING (DARI MODUL error_picking.py)
+    # =====================================================================
+    if mode_pilihan == "🎯 Picking":
+        c_ep_space, c_ep_ref = st.columns([5, 1])
+        with c_ep_ref:
+            if st.button("🔄 Refresh", use_container_width=True, key="btn_ref_ep"):
+                st.cache_data.clear()
+                st.rerun()
+
+        ep.render_error_picking_dashboard(
+            load_sheet_df(SHEET_ID, "ERROR PICKING"),
+            load_identitas_df(SHEET_ID),
+            load_sheet_df(SHEET_ID, "PENCAPAIAN")
+        )
+
+    # =====================================================================
     # MODE 3: WAREHOUSE DAMAGE (AUTO RENTANG BULAN TERAKHIR)
     # =====================================================================
-    if mode_pilihan == "⚠️ Damage":
+    elif mode_pilihan == "⚠️ Damage":
         df_damage = load_sheet_df(SHEET_ID, "Warehouse Damage")
 
         if df_damage.empty:
@@ -2144,7 +2200,6 @@ if is_valid_user:
                     if not grp_brand.empty:
                         PIE_PALETTE = ["#dc2626", "#2563eb", "#f59e0b", "#10b981", "#7c3aed", "#0891b2", "#db2777", "#65a30d", "#ea580c", "#4f46e5"]
                         top10_b, rest_b = grp_brand.head(10), grp_brand.iloc[10:]
-                        tot_b_hrg = grp_brand["Harga"].sum()
                         pie_slices = [{
                             "label": f"#{idx_b + 1} {b_row['Brand']}",
                             "value": float(b_row["Harga"]),
@@ -2401,11 +2456,11 @@ if is_valid_user:
                 render_grafik_damage(df_damage)
 
     # =====================================================================
-    # MODE 1 & 2: CHAT NGOBROL SUARA + AVATAR 3D + JAWABAN RINGKAS PROPORSIONAL
+    # MODE 1 & 2: CHAT NGOBROL SUARA + AVATAR 3D + ANALISA LENGKAP
     # =====================================================================
     else:
         is_ops_mode = (mode_pilihan == "📦 Operasional")
-        state_key = "chat_ops_v59" if is_ops_mode else "chat_umum_v59"
+        state_key = "chat_ops_v60" if is_ops_mode else "chat_umum_v60"
         mic_ver_key = f"mic_ver_{state_key}"
 
         if state_key not in st.session_state:
@@ -2419,7 +2474,7 @@ if is_valid_user:
         with chat_feed:
             if len(st.session_state[state_key]) == 0:
                 first_name = html.escape(str(user_nama).split()[0]) if user_nama else "Rekan"
-                sub_hero = "Tanyakan data operasional lewat ketikan, foto, atau suara" if is_ops_mode else "Mau ngobrol atau cek apa hari ini?"
+                sub_hero = "Tanyakan MID, Jadwal, Ulang Tahun, Damage, atau Error Picking" if is_ops_mode else "Mau ngobrol atau cek apa hari ini?"
                 empty_hero_spot.markdown(
                     f"""
                     <div class="dc-empty-state">
@@ -2456,7 +2511,6 @@ if is_valid_user:
                                     s_url, s_title = src.get("url", ""), src.get("title", "Tautan")
                                     st.markdown(f"- [{s_title}]({s_url})" if s_url else f"- {s_title}")
 
-        # Fallback mic bulat hanya jika Streamlit lama
         fallback_voice_query = None
         if (not SUPPORTS_CHAT_ACCEPT_AUDIO) and SUPPORTS_AUDIO_INPUT:
             with st.popover("🎤", help="Tanya dengan suara"):
@@ -2520,11 +2574,11 @@ if is_valid_user:
             empty_hero_spot.empty()
             should_speak_now = bool(tts_enabled or is_from_voice)
 
-            prev_user_q = ""
-            for past_m in reversed(st.session_state[state_key]):
-                if past_m["role"] == "user":
-                    prev_user_q = str(past_m.get("raw_query") or past_m.get("content", ""))
-                    break
+            history_user_qs = [
+                str(m.get("raw_query") or m.get("content", ""))
+                for m in st.session_state[state_key]
+                if m["role"] == "user"
+            ]
 
             want_image_gen = (not is_ops_mode) and is_image_generation_intent(user_query, has_attached_image=bool(chat_bar_files_bytes))
             compressed_user_img, img_b64_payload = (None, None)
@@ -2543,7 +2597,6 @@ if is_valid_user:
                         st.image(compressed_user_img, width=250)
                     st.markdown(display_user_text)
 
-                # TAMPILKAN ANIMASI 3D + SUARA "Baik, saya cek sebentar" SAAT LOADING
                 loader_spot = st.empty()
                 wait_phrase = "Baik, saya buatkan gambarnya sebentar..." if want_image_gen else "Baik, saya cek sebentar..."
                 loader_spot.markdown(
@@ -2564,7 +2617,6 @@ if is_valid_user:
                 if should_speak_now:
                     speak_immediately_js("Baik, saya cek sebentar")
 
-                # PROSES JAWABAN TANPA FULL RERUN AGAR SUARA BALASAN LANGSUNG JALAN
                 if want_image_gen:
                     en_visual_prompt = craft_image_prompt_smart(user_query, ACTIVE_KEYS)
                     gen_bytes, _ = generate_free_ai_image(en_visual_prompt)
@@ -2610,16 +2662,24 @@ if is_valid_user:
 
                     if not bot_reply:
                         if is_ops_mode:
-                            context_data = get_operational_context_universal(SHEET_ID, user_query, user_nik, prev_user_query=prev_user_q, extra_image_keywords=ops_img_keywords)
+                            context_data = get_operational_context_universal(
+                                SHEET_ID,
+                                user_query,
+                                user_nik,
+                                user_nama=user_nama,
+                                history_user_queries=history_user_qs,
+                                extra_image_keywords=ops_img_keywords
+                            )
                             img_block = f"\n[BACAAN FOTO]:\n{ops_img_reading}\n" if ops_img_reading else ""
                             system_prompt = (
                                 "Kamu adalah DC Marunda AI, asisten operasional resmi DC Marunda. Jangan menyebut dirimu Gemini, Google, Llama, atau Groq.\n"
-                                f"Pengguna login: {user_nama} (NIK: {user_nik}).\n\n"
-                                "ATURAN FORMAT RINGKAS & GAYA NGOBROL:\n"
+                                f"Tanggal hari ini: {wib_today_str}. Pengguna yang sedang login: {user_nama} (NIK: {user_nik}).\n\n"
+                                "ATURAN RESMI OPERASIONAL & FORMAT RINGKAS:\n"
                                 "1. KALIMAT PEMBUKA NGOBROL: Awali jawaban dengan 1-2 kalimat lisan singkat dan natural yang langsung menyebutkan inti jawabannya (agar nyaman saat dibacakan dengan suara).\n"
-                                "2. DILARANG TABEL MELEBAR (>5 KOLOM): Jika menampilkan profil 1-3 orang atau detail 1 barang yang kolomnya banyak, WAJIB sajikan sebagai daftar poin vertikal yang rapi (contoh: • **Nama**: ... • **Jabatan**: ... • **Jadwal**: ...), JANGAN dibuat tabel menyamping belasan kolom! Gunakan tabel ringkas (maksimal 4-5 kolom penting) hanya jika membandingkan banyak baris.\n"
-                                "3. SUMBER TUNGGAL: Jawab hanya dari [DATA DATABASE OPERASIONAL DC MARUNDA] tanpa mengarang angka. Gunakan kolom 'Total Box' untuk kuantitas Warehouse Damage.\n"
-                                "4. KEAMANAN INSENTIF: Jika status TERKUNCI, minta pengguna menyebutkan Kata Kunci pribadinya. Tolak mengecek NIK orang lain.\n"
+                                "2. DIREKTORI INTERNAL RESMI: Seluruh informasi jadwal shift, jabatan/zona, kontak kerja, rekap Error Picking, serta tanggal ulang tahun rekan kerja yang tertera pada [DATA DATABASE OPERASIONAL DC MARUNDA] di bawah adalah direktori internal resmi perusahaan yang DIIZINKAN untuk ditampilkan kepada karyawan yang sudah login. Jangan menolak pertanyaan ulang tahun atau profil direktori yang datanya sudah dilampirkan di bawah.\n"
+                                "3. KEAMANAN INSENTIF: Pembatasan privasi hanya berlaku untuk nominal INSENTIF (jika status TERKUNCI, minta Kata Kunci pribadi; tolak mengecek insentif NIK orang lain).\n"
+                                "4. DILARANG TABEL MELEBAR (>5 KOLOM): Jika menampilkan profil 1-3 orang atau detail 1 barang yang kolomnya banyak, sajikan sebagai daftar poin vertikal yang rapi (contoh: • **Nama**: ... • **Jabatan**: ... • **Jadwal**: ...). Gunakan tabel ringkas (maksimal 4-5 kolom) hanya untuk daftar perbandingan.\n"
+                                "5. SUMBER TUNGGAL: Jawab hanya dari [DATA DATABASE OPERASIONAL DC MARUNDA] tanpa mengarang angka. Gunakan kolom 'Total Box' untuk kuantitas Warehouse Damage.\n"
                                 f"{img_block}\n"
                                 f"[DATA DATABASE OPERASIONAL DC MARUNDA]:\n{context_data}"
                             )
