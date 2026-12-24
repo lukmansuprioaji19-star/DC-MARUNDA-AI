@@ -1,10 +1,14 @@
 import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
+import requests
+import io
 import re
 import html
 import math
 from datetime import datetime, timezone, timedelta
+
+SHEET_ID_DEFAULT = "1pCLPIS2Gi55_hQPTAp8v753TeU6WWPbchAAKGPDg6wE"
 
 MONTH_NAMES_ID = {
     1: "Januari", 2: "Februari", 3: "Maret", 4: "April",
@@ -14,7 +18,7 @@ MONTH_NAMES_ID = {
 
 MONTH_SHORT_ID = {
     1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr",
-    5: "Mei", 6: "Jun", 7: "Jul", 8: "Agu",
+    5: "Mei", 2 + 4: "Jun", 7: "Jul", 8: "Agu",
     9: "Sep", 10: "Okt", 11: "Nov", 12: "Des"
 }
 
@@ -25,6 +29,72 @@ MONTH_LOOKUP_ID = {
     "september": 9, "sep": 9, "oktober": 10, "okt": 10,
     "november": 11, "nov": 11, "desember": 12, "des": 12
 }
+
+# =========================================================================
+# AUTO-BYPASS FILTER CORONG GOOGLE SHEET VIA GID EXPORT
+# =========================================================================
+@st.cache_data(ttl=300, show_spinner=False)
+def _discover_tab_gid(sheet_id, target_tab_name="ERROR PICKING"):
+    """Mencari GID tab Google Sheet agar bisa mengunduh CSV utuh meski filter corong aktif."""
+    target_low = str(target_tab_name).strip().lower()
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    for endpoint in ["htmlview", "edit"]:
+        try:
+            url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/{endpoint}"
+            resp = requests.get(url, headers=headers, timeout=8)
+            if resp.status_code != 200 or not resp.text:
+                continue
+            text = resp.text
+
+            for m in re.finditer(r'name:\s*["\']([^"\']+)["\'][^}]{0,240}?gid:\s*["\'](\d+)["\']', text):
+                nm = html.unescape(m.group(1)).strip().lower()
+                if nm == target_low:
+                    return m.group(2)
+
+            for m in re.finditer(r'gid:\s*["\'](\d+)["\'][^}]{0,240}?name:\s*["\']([^"\']+)["\']', text):
+                nm = html.unescape(m.group(2)).strip().lower()
+                if nm == target_low:
+                    return m.group(1)
+
+            for m in re.finditer(r'id="sheet-button-(\d+)"[^>]*>\s*<a[^>]*>(.*?)</a>', text, flags=re.S):
+                nm = re.sub(r'<[^>]+>', '', html.unescape(m.group(2))).strip().lower()
+                if nm == target_low:
+                    return m.group(1)
+        except Exception:
+            continue
+    return None
+
+@st.cache_data(ttl=90, show_spinner=False)
+def _download_unfiltered_by_gid(sheet_id, gid):
+    url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
+    resp = requests.get(url, timeout=12)
+    if resp.status_code != 200:
+        return pd.DataFrame()
+    head_s = resp.text[:300].lower()
+    if "<!doctype html" in head_s or "<html" in head_s:
+        return pd.DataFrame()
+    df = pd.read_csv(io.StringIO(resp.text), dtype=str)
+    df = df.dropna(how="all")
+    df.columns = [str(c).strip() for c in df.columns]
+    valid_cols = [c for c in df.columns if not (c.lower().startswith("unnamed:") and df[c].isna().all())]
+    return df[valid_cols].reset_index(drop=True)
+
+def ensure_unfiltered_picking_df(df_gviz, sheet_id=SHEET_ID_DEFAULT):
+    """Jika hasil gviz terpotong akibat filter Google Sheet, otomatis ambil jalur export GID."""
+    try:
+        gid = _discover_tab_gid(sheet_id, "ERROR PICKING")
+        if gid:
+            df_full = _download_unfiltered_by_gid(sheet_id, gid)
+            if not df_full.empty:
+                has_expected = any(
+                    any(k in c.lower() for k in ["picker", "timestamp", "error", "wavepick"])
+                    for c in df_full.columns
+                )
+                if has_expected and len(df_full) > len(df_gviz):
+                    return df_full
+    except Exception:
+        pass
+    return df_gviz
 
 # =========================================================================
 # PARSER TANGGAL PER-BARIS PINTAR (CAMPURAN MM/DD/YYYY & DD/MM/YYYY)
@@ -122,8 +192,10 @@ def parse_mixed_dates(series):
                 chosen = p_m
             else:
                 chosen = global_default
+
             a, b, yr, hh, mm, ss = tok
-            parsed_out.append(_safe_dt(yr, b, a, hh, mm, ss) if chosen == "DMY" else _safe_dt(yr, a, b, hh, mm, ss))
+            dt_val = _safe_dt(yr, b, a, hh, mm, ss) if chosen == "DMY" else _safe_dt(yr, a, b, hh, mm, ss)
+            parsed_out.append(dt_val)
         else:
             parsed_out.append(pd.to_datetime(str(tok), dayfirst=(global_default == "DMY"), errors="coerce"))
 
@@ -196,41 +268,38 @@ def dominant_with_count(series):
     return f"{vc.index[0]} ({vc.iloc[0]}x)"
 
 # =========================================================================
-# GRAFIK 3D PROPORSIONAL (SUMBU ANGKA BULAT & NAMA BAWAH TIDAK TERPOTONG)
+# GRAFIK BATANG 3D ANTI-TERPOTONG (LABEL NAMA BAWAH UTUH DI PC & HP)
 # =========================================================================
 def render_picking_3d_bars(items, color_hex="#e11d48", chart_id="pick3d"):
     if not items:
         return
     n = len(items)
-    slot_w = 92 if n <= 6 else (60 if n <= 11 else 36)
-    bar_w = 42 if n <= 6 else (28 if n <= 11 else 18)
-    dx, dy = (11, 8) if n <= 11 else (7, 5)
-    lbl_angle = 0 if n <= 5 else -35
+    slot_w = 82 if n <= 6 else (56 if n <= 12 else 38)
+    bar_w = 38 if n <= 6 else (26 if n <= 12 else 18)
+    dx, dy = (10, 7) if n <= 10 else (7, 5)
+    lbl_angle = 0 if n <= 8 else -32
 
-    left_pad, right_pad, top_pad, plot_h = 52, 28, 44, 185
-    bottom_pad = 52 if n <= 5 else 96
-    plot_w = max(620, n * slot_w + 30)
+    left_pad, right_pad, top_pad, plot_h, bottom_pad = 46, 24, 36, 175, 92
+    plot_w = max(630, n * slot_w + 24)
     svg_w = left_pad + plot_w + right_pad
     base_y = top_pad + plot_h
     svg_h = base_y + bottom_pad
 
     max_v = max((float(it["value"]) for it in items), default=1.0)
-    # Bulatkan puncak sumbu Y ke kelipatan 4 agar garis grid selalu bilangan bulat bersih
-    y_max = float(max(4, int(math.ceil((max_v * 1.15) / 4.0) * 4)))
+    y_max = max(4.0, math.ceil(max_v * 1.18))
 
     bars_svg, grid_svg = [], []
     for i in range(5):
         ratio = i / 4.0
         gy = base_y - plot_h * ratio
-        gv = fmt_num(int(round(y_max * ratio)))
+        gv = fmt_num(y_max * ratio)
         grid_svg.append(
             f'<line x1="{left_pad}" y1="{gy:.1f}" x2="{left_pad + plot_w}" y2="{gy:.1f}" stroke="#e2e8f0" stroke-dasharray="3,3"/>'
-            f'<text x="{left_pad - 8}" y="{gy + 4:.1f}" text-anchor="end" fill="#64748b" font-size="11" font-weight="600">{gv}</text>'
+            f'<text x="{left_pad - 8}" y="{gy + 4:.1f}" text-anchor="end" fill="#64748b" font-size="10.5" font-weight="600">{gv}</text>'
         )
 
     start_x = left_pad + (plot_w - n * slot_w) / 2.0
-    for it in items:
-        idx = items.index(it)
+    for idx, it in enumerate(items):
         val = float(it["value"])
         h = max(3.0, (val / y_max) * plot_h) if val > 0 else 0.0
         x = start_x + idx * slot_w + (slot_w - bar_w) / 2.0
@@ -241,42 +310,46 @@ def render_picking_3d_bars(items, color_hex="#e11d48", chart_id="pick3d"):
         safe_tip = html.escape(str(it.get("tooltip", f"{it['label']}: {it['header']}")), quote=True)
 
         front = f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{h:.1f}" fill="{col}" rx="2"/>'
-        top = f'<polygon points="{x:.1f},{y:.1f} {x+dx:.1f},{y-dy:.1f} {x+bar_w+dx:.1f},{y-dy:.1f} {x+bar_w:.1f},{y:.1f}" fill="{col}" opacity="0.76"/>'
+        top = f'<polygon points="{x:.1f},{y:.1f} {x+dx:.1f},{y-dy:.1f} {x+bar_w+dx:.1f},{y-dy:.1f} {x+bar_w:.1f},{y:.1f}" fill="{col}" opacity="0.78"/>'
         side = f'<polygon points="{x+bar_w:.1f},{y:.1f} {x+bar_w+dx:.1f},{y-dy:.1f} {x+bar_w+dx:.1f},{base_y-dy:.1f} {x+bar_w:.1f},{base_y:.1f}" fill="#0f172a" opacity="0.22"/>'
 
-        hx, hy = x + bar_w / 2.0 + dx * 0.35, y - dy - 6
-        hdr = f'<text x="{hx:.1f}" y="{hy:.1f}" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="800">{safe_val}</text>'
-
-        lx, ly = x + bar_w / 2.0, base_y + 18
+        hx, hy = x + bar_w / 2.0 + dx * 0.35, y - dy - 5
         if lbl_angle == 0:
-            xlbl = f'<text x="{lx:.1f}" y="{ly + 4:.1f}" text-anchor="middle" fill="#0f172a" font-size="11.5" font-weight="700">{safe_lbl}</text>'
+            hdr = f'<text x="{hx:.1f}" y="{hy:.1f}" text-anchor="middle" fill="#0f172a" font-size="11.5" font-weight="800">{safe_val}</text>'
         else:
-            xlbl = f'<text x="{lx + 4:.1f}" y="{ly:.1f}" text-anchor="end" fill="#1e293b" font-size="10.5" font-weight="700" transform="rotate({lbl_angle} {lx + 4:.1f} {ly:.1f})">{safe_lbl}</text>'
+            hdr = f'<text x="{hx:.1f}" y="{hy:.1f}" text-anchor="start" fill="#0f172a" font-size="10.5" font-weight="800" transform="rotate({lbl_angle} {hx:.1f} {hy:.1f})">{safe_val}</text>'
 
-        bars_svg.append(f'<g title="{safe_tip}" style="cursor:pointer;">{side}{front}{top}{hdr}</g>{xlbl}')
+        lx, ly = x + bar_w / 2.0, base_y + 16
+        if n <= 5:
+            xlbl = f'<text x="{lx:.1f}" y="{ly+4:.1f}" text-anchor="middle" fill="#0f172a" font-size="11.5" font-weight="700">{safe_lbl}</text>'
+        else:
+            xlbl = f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="end" fill="#1e293b" font-size="10.5" font-weight="600" transform="rotate(-42 {lx:.1f} {ly:.1f})">{safe_lbl}</text>'
 
-    iframe_h = 310 if n <= 5 else 365
+        bars_svg.append(f'<g style="cursor:pointer"><title>{safe_tip}</title>{side}{front}{top}{hdr}</g>{xlbl}')
+
+    svg_width_css = f"{svg_w}px" if n > 12 else "100%"
     components.html(
         f"""
-        <div style="width:100%;overflow-x:auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:8px 0 4px 0;">
-          <svg viewBox="0 0 {svg_w} {svg_h}" style="width:100%;min-width:{min(svg_w, 580) if n > 7 else 300}px;max-height:{iframe_h - 22}px;height:auto;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
+        <div style="width:100%;overflow-x:auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:8px 4px 4px 4px;box-sizing:border-box;">
+          <svg viewBox="0 0 {svg_w} {svg_h}" style="width:{svg_width_css};height:315px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
             {"".join(grid_svg)}
             <line x1="{left_pad}" y1="{base_y}" x2="{left_pad + plot_w}" y2="{base_y}" stroke="#cbd5e1" stroke-width="1.5"/>
             {"".join(bars_svg)}
           </svg>
         </div>
         """,
-        height=iframe_h
+        height=345
     )
 
 # =========================================================================
-# INTI KALKULASI DATA ERROR PICKING
+# INTI KALKULASI DATA ERROR PICKING (SELARAS DASHBOARD CANVA)
 # =========================================================================
 def prepare_picking_analytics_data(df_err_raw, df_identitas, df_pencapaian):
-    if df_err_raw.empty:
+    df_source = ensure_unfiltered_picking_df(df_err_raw, SHEET_ID_DEFAULT)
+    if df_source.empty:
         return None
 
-    df = df_err_raw.copy()
+    df = df_source.copy()
     ts_col = _find_col(df, ["timestamp", "tanggal", "waktu", "date"], df.columns[0])
     picker_col = _find_col(df, ["picker", "nama"], df.columns[1] if len(df.columns) > 1 else df.columns[0])
     err_col = _find_col(df, ["error type", "jenis", "error", "tipe"])
@@ -325,14 +398,20 @@ def prepare_picking_analytics_data(df_err_raw, df_identitas, df_pencapaian):
     df["MID_Clean"] = df[mid_col].fillna("-").astype(str).str.replace(r'\.0$', '', regex=True).str.strip() if mid_col else "-"
     df["Desc_Clean"] = df[desc_col].fillna("-").astype(str).str.strip() if desc_col else "-"
 
+    # Roster Picker (Selaras 41 Roster Picker di ERROR PICKING)
     roster_pickers = {}
     for nm in df["Picker_Clean"].unique():
         if nm and nm != "-":
             roster_pickers[nm.lower()] = nm
 
-    never_error_identitas = {}
-    official_checkers = {}
+    # Roster Checker: Prioritaskan seluruh Checker valid yang tercatat di ERROR PICKING (16 Checker seperti Canva)
+    all_sheet_checkers = {}
+    for nm in df["Checker_Clean"].unique():
+        if nm:
+            all_sheet_checkers[nm.lower()] = (nm, "CHECKER")
 
+    never_error_identitas = {}
+    outbound_checkers_id = {}
     if not df_identitas.empty:
         id_nama_col = _find_col(df_identitas, ["nama"], df_identitas.columns[1] if len(df_identitas.columns) > 1 else df_identitas.columns[0])
         id_job_col = _find_col(df_identitas, ["job", "jabatan", "posisi"])
@@ -342,23 +421,27 @@ def prepare_picking_analytics_data(df_err_raw, df_identitas, df_pencapaian):
                 continue
             nm_disp = canon_display.get(nm.lower(), nm)
             jb = str(r.get(id_job_col, "")).strip().upper() if id_job_col else ""
-
-            if "CHECKER" in jb:
-                official_checkers[nm_disp.lower()] = (nm_disp, jb)
+            if "CHECKER OUTBOUND" in jb:
+                outbound_checkers_id[nm_disp.lower()] = (nm_disp, jb)
             elif ("ZONE" in jb or "PICKER" in jb) and ("PACKER" not in jb):
                 if nm_disp.lower() not in roster_pickers:
                     never_error_identitas[nm_disp.lower()] = nm_disp
 
-    if not official_checkers:
-        for nm in df["Checker_Clean"].unique():
-            if nm:
-                official_checkers[nm.lower()] = (nm, "CHECKER")
+    # Jika sheet utuh (tidak terfilter 1 orang), gunakan daftar 16 Checker dari histori ERROR PICKING agar identik dengan Canva
+    if len(all_sheet_checkers) >= 6:
+        official_checkers = all_sheet_checkers
+    else:
+        official_checkers = dict(outbound_checkers_id)
+        official_checkers.update(all_sheet_checkers)
+
+    is_likely_filtered = (len(roster_pickers) <= 2 and len(df) < 80)
 
     return {
         "df": df,
         "pickers_roster": roster_pickers,
         "never_error_extra": never_error_identitas,
         "checkers_roster": official_checkers,
+        "is_likely_filtered": is_likely_filtered,
     }
 
 def compute_period_comparison(df_all, period_col, current_p, prev_p, label_curr, label_prev):
@@ -422,11 +505,9 @@ def compute_period_comparison(df_all, period_col, current_p, prev_p, label_curr,
     return df_imp, df_inc
 
 # =========================================================================
-# TAMPILAN UI DASHBOARD ERROR PICKING
+# TAMPILAN UI DASHBOARD ERROR PICKING (KARTU GAYA CANVA + PERINGATAN FILTER)
 # =========================================================================
 def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
-    st.subheader("🎯 Picking Errors Intelligence Dashboard")
-
     bundle = prepare_picking_analytics_data(df_err_raw, df_identitas, df_pencapaian)
     if not bundle:
         st.warning("Tab 'ERROR PICKING' masih kosong atau format tanggal belum terbaca.")
@@ -437,18 +518,19 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
     never_error_extra = bundle["never_error_extra"]
     checkers_roster = bundle["checkers_roster"]
 
-    # Deteksi otomatis jika Google Sheet masih terfilter pada 1-2 nama saja
-    if len(pickers_roster) <= 2:
+    # Peringatan otomatis jika Google Sheet masih terkunci filter corong hijau pada 1 nama
+    if bundle["is_likely_filtered"]:
         only_names = ", ".join(pickers_roster.values())
-        st.error(
-            f"⚠️ **Filter Google Sheet Terdeteksi Aktif!** Saat ini tab **`ERROR PICKING`** di Google Sheet sedang terfilter hanya pada nama **{only_names}** "
-            "(ikon corong hijau di kolom `PICKER` menyala), sehingga 40 nama picker lainnya disembunyikan oleh Google. "
-            "Silakan buka Google Sheet tab `ERROR PICKING` -> klik ikon corong hijau di sel **B1 (`PICKER`)** -> pilih **Select All / Pilih Semua** -> klik **🔄 Refresh** di kanan atas."
+        st.warning(
+            f"⚠️ **Filter Google Sheet Masih Menyala (`PICKER = {only_names}`)!**\n\n"
+            "Saat ini Google Sheet hanya mengirimkan baris milik 1 nama karena ikon **Filter Corong Hijau** di sel **`B1` (`PICKER`)** "
+            "pada tab **`ERROR PICKING`** (atau sheet sumber `IMPORTRANGE`-nya) masih aktif menyaring nama tersebut.\n\n"
+            "👉 **Solusi:** Buka tab `ERROR PICKING` di Google Sheet → klik ikon **corong hijau** di kolom **`PICKER` (`B1`)** → "
+            "klik **Pilih Semua (*Select All*)** → **OK**, lalu tekan tombol **🔄 Refresh** di kanan atas halaman ini."
         )
 
     week_counts = df_all.groupby("Week_Start").size().to_dict()
     weeks_desc = sorted(week_counts.keys(), reverse=True)
-
     month_counts = df_all.groupby("Month_Period").size().to_dict()
     months_desc = sorted(month_counts.keys(), reverse=True)
 
@@ -456,34 +538,31 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
     with f_col1:
         filter_mode = st.selectbox(
             "📅 Mode Periode:",
-            ["Mingguan (Per Week)", "Bulanan", "Semua Waktu (All Weeks)", "Rentang Tanggal Manual"],
+            ["Mingguan (Per Week)", "Bulanan", "Semua Minggu (All Weeks)", "Rentang Tanggal Manual"],
             index=0,
-            key="ep_mode_v3"
+            key="ep_mode_v21"
         )
 
     period_title = ""
     if filter_mode == "Mingguan (Per Week)":
-        week_labels = [f"{format_week_badge(w)} — {week_counts[w]} Kasus" for w in weeks_desc]
+        week_labels = [f"{format_week_badge(w)} ({week_counts[w]})" for w in weeks_desc]
         with f_col2:
-            picked_wk_lbl = st.selectbox("🗓️ Pilih Minggu:", week_labels, index=0, key="ep_wk_sel_v3")
+            picked_wk_lbl = st.selectbox("🗓️ Pilih Minggu:", week_labels, index=0, key="ep_wk_sel_v21")
         sel_wk = weeks_desc[week_labels.index(picked_wk_lbl)]
         df_f = df_all[df_all["Week_Start"] == sel_wk].copy()
         period_title = format_week_badge(sel_wk)
 
     elif filter_mode == "Bulanan":
-        month_labels = [
-            f"{MONTH_NAMES_ID.get(m.month, '')} {m.year} — {month_counts[m]} Kasus"
-            for m in months_desc
-        ]
+        month_labels = [f"{MONTH_NAMES_ID.get(m.month, '')} {m.year} ({month_counts[m]})" for m in months_desc]
         with f_col2:
-            picked_m_lbl = st.selectbox("🗓️ Pilih Bulan:", month_labels, index=0, key="ep_mo_sel_v3")
+            picked_m_lbl = st.selectbox("🗓️ Pilih Bulan:", month_labels, index=0, key="ep_mo_sel_v21")
         sel_mo = months_desc[month_labels.index(picked_m_lbl)]
         df_f = df_all[df_all["Month_Period"] == sel_mo].copy()
         period_title = f"{MONTH_NAMES_ID.get(sel_mo.month, '')} {sel_mo.year}"
 
-    elif filter_mode == "Semua Waktu (All Weeks)":
+    elif filter_mode == "Semua Minggu (All Weeks)":
         with f_col2:
-            st.info(f"Menampilkan seluruh riwayat: **{fmt_num(len(df_all))} Kasus** ({len(weeks_desc)} Minggu)")
+            st.info(f"Menampilkan keseluruhan histori: **{fmt_num(len(df_all))} Kasus** ({len(weeks_desc)} Minggu)")
         df_f = df_all.copy()
         period_title = "All Weeks"
 
@@ -493,9 +572,9 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
         with f_col2:
             d1_c, d2_c = st.columns(2)
             with d1_c:
-                d_start = st.date_input("Dari:", value=min_dt, format="DD/MM/YYYY", key="ep_man_s")
+                d_start = st.date_input("Dari:", value=min_dt, format="DD/MM/YYYY", key="ep_man_s21")
             with d2_c:
-                d_end = st.date_input("Sampai:", value=max_dt, format="DD/MM/YYYY", key="ep_man_e")
+                d_end = st.date_input("Sampai:", value=max_dt, format="DD/MM/YYYY", key="ep_man_e21")
         df_f = df_all[(df_all["Date_Only"] >= d_start) & (df_all["Date_Only"] <= d_end)].copy()
         period_title = f"{d_start.strftime('%d/%m/%Y')} – {d_end.strftime('%d/%m/%Y')}"
 
@@ -503,7 +582,7 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
         st.info("Tidak ada catatan Error Picking pada periode tersebut.")
         return
 
-    # Kalkulasi KPI Utama
+    # Kalkulasi 5 Kartu KPI Gaya Canva (Tanpa Panah Hijau / Teks Terpotong)
     total_kasus = len(df_f)
     total_qty = df_f["Qty_Abs"].sum()
 
@@ -529,28 +608,24 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
     invalid_mask = (df_f["Checker_Clean"] == "") | (df_f["Wavepick_Clean"].isin(["", "-", "0", "000", "0000", "00000"]))
     df_invalid_records = df_f[invalid_mask].copy()
 
-    # 4 Kartu KPI Bergaya Canva (Tanpa Panah Hijau yang Memotong Teks)
     st.markdown(
         f"""
         <style>
           .ep-kpi-grid {{
             display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
             gap: 10px;
             margin: 8px 0 14px 0;
-          }}
-          @media (max-width: 640px) {{
-            .ep-kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
           }}
           .ep-kpi-card {{
             background: #ffffff;
             border: 1px solid #e2e8f0;
-            border-radius: 13px;
-            padding: 12px 13px;
-            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+            border-radius: 12px;
+            padding: 11px 12px;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
           }}
           .ep-kpi-lbl {{
-            font-size: 0.7rem;
+            font-size: 0.68rem;
             font-weight: 700;
             color: #64748b;
             text-transform: uppercase;
@@ -558,39 +633,44 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
             margin-bottom: 4px;
           }}
           .ep-kpi-val {{
-            font-size: 1.22rem;
+            font-size: 1.18rem;
             font-weight: 800;
             color: #0f172a;
             line-height: 1.2;
-            margin-bottom: 4px;
             word-break: break-word;
           }}
           .ep-kpi-sub {{
-            font-size: 0.75rem;
+            font-size: 0.73rem;
             font-weight: 600;
-            color: #475569;
+            color: #64748b;
+            margin-top: 4px;
           }}
         </style>
         <div class="ep-kpi-grid">
-          <div class="ep-kpi-card" style="border-top:3px solid #e11d48;">
+          <div class="ep-kpi-card" style="border-top:3px solid #ef4444;">
             <div class="ep-kpi-lbl">Total Incidents</div>
-            <div class="ep-kpi-val">{fmt_num(total_kasus)} Kasus</div>
-            <div class="ep-kpi-sub">Total Qty: {fmt_num(total_qty)} Box</div>
+            <div class="ep-kpi-val">{fmt_num(total_kasus)}</div>
+            <div class="ep-kpi-sub">{fmt_num(total_qty)} Box selisih</div>
           </div>
           <div class="ep-kpi-card" style="border-top:3px solid #f59e0b;">
             <div class="ep-kpi-lbl">Top Error Type</div>
-            <div class="ep-kpi-val" style="font-size:1.05rem;">{html.escape(str(top_err_name))}</div>
+            <div class="ep-kpi-val" style="font-size:0.98rem;">{html.escape(str(top_err_name))}</div>
             <div class="ep-kpi-sub">{top_err_cnt} kasus ({top_err_pct:.0f}%)</div>
           </div>
-          <div class="ep-kpi-card" style="border-top:3px solid #2563eb;">
+          <div class="ep-kpi-card" style="border-top:3px solid #e11d48;">
             <div class="ep-kpi-lbl">Top Picker</div>
-            <div class="ep-kpi-val" style="font-size:1.08rem;">{html.escape(str(top_picker_name))}</div>
+            <div class="ep-kpi-val" style="font-size:1.02rem;">{html.escape(str(top_picker_name))}</div>
             <div class="ep-kpi-sub">{top_picker_cnt} kasus tercatat</div>
           </div>
+          <div class="ep-kpi-card" style="border-top:3px solid #6366f1;">
+            <div class="ep-kpi-lbl">Pickers Error</div>
+            <div class="ep-kpi-val" style="color:#4f46e5;">{pickers_with_err_cnt}</div>
+            <div class="ep-kpi-sub">dari {total_roster_cnt} roster picker</div>
+          </div>
           <div class="ep-kpi-card" style="border-top:3px solid #10b981;">
-            <div class="ep-kpi-lbl">Zero In Period</div>
-            <div class="ep-kpi-val" style="color:#059669;">{len(zero_in_period_names)} Picker</div>
-            <div class="ep-kpi-sub">{pickers_with_err_cnt} dari {total_roster_cnt} picker error</div>
+            <div class="ep-kpi-lbl">Zero in Period</div>
+            <div class="ep-kpi-val" style="color:#059669;">{len(zero_in_period_names)}</div>
+            <div class="ep-kpi-sub">0 kesalahan tercatat</div>
           </div>
         </div>
         """,
@@ -601,7 +681,7 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
         f"👥 Picker Error ({pickers_with_err_cnt})",
         "📊 Naik vs Improve",
         f"🛡️ Zero Error ({len(zero_in_period_names)})",
-        f"🕵️ Checker ({len(df_f[df_f['Checker_Clean'] != '']['Checker_Clean'].unique())}/{len(checkers_roster)})",
+        f"🕵️ Checker ({len(active_official_chk)}/{len(checkers_roster)})",
         "📈 Grafik Tren"
     ])
 
@@ -618,15 +698,15 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
             st.markdown(f"**🔟 Grafik Top 10 Picker Error — {period_title}**")
             top10_chart = ranking_all.head(10)
             items_p = [{
-                "label": str(r["Picker_Clean"])[:18],
+                "label": str(r["Picker_Clean"])[:17],
                 "value": float(r["Total_Kasus"]),
                 "header": fmt_num(r["Total_Kasus"]),
                 "color": "#e11d48",
                 "tooltip": f"#{r['Rank']} {r['Picker_Clean']}: {r['Total_Kasus']} Kasus ({r['Jenis_Dominan']})"
             } for _, r in top10_chart.iterrows()]
-            render_picking_3d_bars(items_p, color_hex="#e11d48", chart_id="ep_top10_v3")
+            render_picking_3d_bars(items_p, color_hex="#e11d48", chart_id="ep_top10_v21")
 
-            st.markdown(f"**📋 Daftar Lengkap Picker dengan Error ({len(ranking_all)} Orang — {period_title})**")
+            st.markdown(f"**📋 Daftar Picker dengan Error ({len(ranking_all)} Orang — {period_title})**")
             disp_rank = ranking_all.copy()
             disp_rank["Selisih_Box"] = disp_rank["Selisih_Box"].apply(lambda x: f"{fmt_num(x)} Box")
             disp_rank.columns = ["#", "Nama Picker", "Jumlah Error", "Total Qty", "Dominant Error", "Zona"]
@@ -641,9 +721,9 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
             ).sort_values("Kasus", ascending=False)
             grp_et["Porsi"] = grp_et["Kasus"].apply(lambda c: f"{(c / total_kasus * 100):.0f}%")
             grp_et["Qty"] = grp_et["Qty"].apply(lambda q: f"{fmt_num(q)} Unit")
-            out_et = grp_et[["Error_Clean", "Kasus", "Porsi", "Qty"]].copy()
-            out_et.columns = ["Jenis Error", "Kasus", "Porsi", "Qty"]
-            st.dataframe(out_et, hide_index=True, use_container_width=True)
+            grp_et = grp_et[["Error_Clean", "Kasus", "Porsi", "Qty"]]
+            grp_et.columns = ["Jenis Kesalahan", "Kasus", "Porsi", "Qty"]
+            st.dataframe(grp_et, hide_index=True, use_container_width=True)
 
         with c_zn:
             st.markdown("**📍 Zona Paling Rawan Error**")
@@ -682,7 +762,7 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
                     if not df_imp_w.empty:
                         st.dataframe(df_imp_w, hide_index=True, use_container_width=True)
                     else:
-                        st.info("Belum ada penurunan kasus.")
+                        st.info("Belum ada penurunan kasus pada data yang tersedia.")
             else:
                 st.info("Ini adalah minggu paling awal di database.")
 
@@ -703,6 +783,8 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
                 st.markdown(f"**🌟 Paling Improve Bulan Ini ({len(df_imp_m)} Orang)**")
                 if not df_imp_m.empty:
                     st.dataframe(df_imp_m, hide_index=True, use_container_width=True)
+                else:
+                    st.info("Belum ada penurunan kasus bulanan.")
 
     with t_zero:
         st.markdown(f"**🛡️ Picker Tanpa Kesalahan pada {period_title} ({len(zero_in_period_names)} dari {total_roster_cnt} Roster Picker)**")
@@ -714,12 +796,10 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
             })
             st.dataframe(df_z, hide_index=True, use_container_width=True)
         else:
-            st.info("Tidak ada picker 0 error pada data yang termuat saat ini.")
+            st.info("0 Picker tanpa kesalahan pada data yang terbaca saat ini.")
 
-        st.caption(
-            f"📌 *Never on Error List (All-Time di tab IDENTITAS Zona non-Packer): **{len(never_error_extra)} Orang***"
-            + (f" — {', '.join(sorted(never_error_extra.values()))}" if never_error_extra else "")
-        )
+        if not bundle["is_likely_filtered"]:
+            st.caption(f"📌 *Never on Error List (All-Time di tab IDENTITAS Zona non-Packer): **{len(never_error_extra)} Orang***")
 
     with t_chk:
         df_valid_chk = df_f[df_f["Checker_Clean"] != ""]
@@ -744,14 +824,14 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
                     use_container_width=True
                 )
             else:
-                st.success("Seluruh Checker resmi aktif mencatat pada periode ini!")
+                st.success("Seluruh Checker terdaftar aktif mencatat pada periode ini!")
 
         if not df_invalid_records.empty:
-            with st.expander(f"📋 Error Checking / Data Input Perlu Dirapikan ({len(df_invalid_records)} Baris)"):
+            with st.expander(f"📋 Error Checking / Input Perlu Dirapikan ({len(df_invalid_records)} Baris — misal 'Opsi 25' atau Wavepick 0000)"):
                 show_inv = pd.DataFrame({
                     "Tanggal": df_invalid_records["DT"].dt.strftime("%d/%m/%Y %H:%M"),
                     "Picker": df_invalid_records["Picker_Clean"],
-                    "Jenis Error": df_invalid_records["Error_Clean"],
+                    "Error": df_invalid_records["Error_Clean"],
                     "Wavepick": df_invalid_records["Wavepick_Clean"],
                     "Isi Checker": df_invalid_records["Checker_Raw"].replace("", "(Kosong)")
                 })
@@ -762,7 +842,7 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
             "Skala Tren:",
             ["Minggu ke Minggu", "Hari ke Hari (Periode Terpilih)", "Bulan ke Bulan"],
             horizontal=True,
-            key="ep_trend_gran_v3"
+            key="ep_trend_gran_v21"
         )
         if gran == "Minggu ke Minggu":
             grp_w = df_all.groupby("Week_Start", as_index=False).agg(Kasus=("Error_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Week_Start").tail(12)
@@ -772,7 +852,7 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
                 "header": fmt_num(r["Kasus"]),
                 "tooltip": f"{format_week_badge(r['Week_Start'])}: {r['Kasus']} Kasus ({fmt_num(r['Qty'])} Unit)"
             } for _, r in grp_w.iterrows()]
-            render_picking_3d_bars(items_w, color_hex="#2563eb", chart_id="ep_tr_wk")
+            render_picking_3d_bars(items_w, color_hex="#2563eb", chart_id="ep_tr_wk21")
 
         elif gran == "Hari ke Hari (Periode Terpilih)":
             grp_d = df_f.groupby("Date_Only", as_index=False).agg(Kasus=("Error_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Date_Only")
@@ -782,7 +862,7 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
                 "header": fmt_num(r["Kasus"]),
                 "tooltip": f"{r['Date_Only'].strftime('%d/%m/%Y')}: {r['Kasus']} Kasus ({fmt_num(r['Qty'])} Unit)"
             } for _, r in grp_d.iterrows()]
-            render_picking_3d_bars(items_d, color_hex="#e11d48", chart_id="ep_tr_dy")
+            render_picking_3d_bars(items_d, color_hex="#dc2626", chart_id="ep_tr_dy21")
 
         else:
             grp_m = df_all.groupby("Month_Period", as_index=False).agg(Kasus=("Error_Clean", "count"), Qty=("Qty_Abs", "sum")).sort_values("Month_Period")
@@ -792,10 +872,10 @@ def render_error_picking_dashboard(df_err_raw, df_identitas, df_pencapaian):
                 "header": fmt_num(r["Kasus"]),
                 "tooltip": f"{MONTH_NAMES_ID.get(r['Month_Period'].month, '')} {r['Month_Period'].year}: {r['Kasus']} Kasus"
             } for _, r in grp_m.iterrows()]
-            render_picking_3d_bars(items_m, color_hex="#7c3aed", chart_id="ep_tr_mo")
+            render_picking_3d_bars(items_m, color_hex="#7c3aed", chart_id="ep_tr_mo21")
 
 # =========================================================================
-# KONTEKS PINTAR UNTUK CHATBOT AI
+# KONTEKS PINTAR UNTUK CHATBOT AI (ULANG TAHUN + ANALISA MINGGUAN PER NAMA)
 # =========================================================================
 def get_identitas_birthday_and_self_context(df_identitas, query_str, user_nik, user_nama):
     if df_identitas.empty:
@@ -883,9 +963,12 @@ def get_error_picking_ai_context(df_err_raw, df_identitas, df_pencapaian, query_
     df_curr_mo = df_all[df_all["Month_Period"] == curr_mo]
 
     lines = [
-        "\n--- ANALISA LENGKAP & AKURAT ERROR PICKING DC MARUNDA ---",
+        "\n--- ANALISA LENGKAP ERROR PICKING DC MARUNDA ---",
         f"Total Semua Minggu (All Weeks): {len(df_all)} Kasus | Roster Picker: {len(pickers_roster)} Orang | Minggu Aktif Terbaru: {format_week_badge(curr_wk)} ({len(df_curr_wk)} Kasus)"
     ]
+
+    if bundle["is_likely_filtered"]:
+        lines.append("⚠️ CATATAN SISTEM: Tab ERROR PICKING di Google Sheet saat ini sedang terfilter pada 1 nama saja. Ingatkan pengguna untuk mematikan filter corong hijau di kolom PICKER pada Google Sheet jika ingin melihat data seluruh karyawan.")
 
     matched_people = []
     for kl, disp_nm in pickers_roster.items():
@@ -909,7 +992,7 @@ def get_error_picking_ai_context(df_err_raw, df_identitas, df_pencapaian, query_
         if not p_all.empty:
             rec_logs = pd.DataFrame({
                 "Waktu": p_all["DT"].head(12).dt.strftime("%d/%m/%Y %H:%M"),
-                "Jenis_Error": p_all["Error_Clean"].head(12),
+                "Error_Type": p_all["Error_Clean"].head(12),
                 "Wavepick": p_all["Wavepick_Clean"].head(12),
                 "Produk": p_all["Desc_Clean"].head(12),
                 "Qty": p_all["Qty_Abs"].head(12).apply(fmt_num),
