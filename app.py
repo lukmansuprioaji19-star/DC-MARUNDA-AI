@@ -1905,10 +1905,10 @@ def get_operational_context_universal(sheet_id, query, user_nik, user_nama="", h
         sections.append(bday_self_ctx)
 
     # 3. Deteksi Analisa Error Picking (Top 10, Tren, Most Improved, Zero Error, Keaktifan Pengawas)
-    picking_triggers = [
+picking_triggers = [
         "error picking", "salah picking", "kurang picking", "lebih picking", "tertukar",
         "picker", "picking", "zero error", "tidak pernah salah", "ga pernah salah",
-        "improve", "membaik", "checker", "pengawas", "wavepick"
+        "improve", "membaik", "checker", "pengawas", "wavepick", "salah", "error", "kasus"
     ]
     combined_for_trigger = f"{recent_history_blob} {q_low} {extra_image_keywords}".lower()
     if any(k in combined_for_trigger for k in picking_triggers):
